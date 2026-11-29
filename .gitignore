@@ -1,0 +1,5 @@
+node_modules
+dist
+.vibe
+*.local
+.DS_Store

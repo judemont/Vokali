@@ -1,0 +1,21 @@
+{
+  "name": "ambiflux",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Ambient music visualizer for TVs — full-screen WebGL fBm, cast-friendly.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^3.1.2",
+    "@tsconfig/svelte": "^5.0.4",
+    "svelte": "^4.2.19",
+    "svelte-check": "^4.1.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}
