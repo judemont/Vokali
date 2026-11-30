@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { tick } from 'svelte';
   import { AudioEngine } from './lib/audio-engine';
   import { Renderer } from './lib/renderer';
   import { PALETTES, AUTO_ROTATE_MS, type Palette } from './lib/palettes';
@@ -21,6 +21,7 @@
   let renderer: Renderer | null = null;
   let autoTimer: ReturnType<typeof setInterval> | null = null;
   let fileInput: HTMLInputElement;
+  let canvasEl: HTMLCanvasElement;
   let lastTap = 0;
 
   const engine = new AudioEngine();
@@ -29,11 +30,11 @@
 
   const palette = (): Palette => PALETTES[paletteIndex];
 
-  function start(): void {
+  async function start(): Promise<void> {
     started = true;
+    await tick();
     void requestWakeLock();
-    const canvas: HTMLCanvasElement =
-      document.querySelector('canvas.visual')!;
+    const canvas: HTMLCanvasElement = canvasEl;
     renderer = new Renderer(
       canvas,
       (dt) => engine.update(dt),
@@ -124,7 +125,7 @@
     </p>
   </main>
 {:else}
-  <canvas class="visual" on:click={onCanvasTap}></canvas>
+  <canvas class="visual" bind:this={canvasEl} on:click={onCanvasTap}></canvas>
 
   {#if showSettings}
     <div class="overlay" role="presentation" on:mousedown|stopPropagation>
