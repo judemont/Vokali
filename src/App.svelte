@@ -3,6 +3,7 @@
   import { apiFetch, TRACK_ENDPOINT } from './lib/api';
   import { CONFIG } from './lib/config';
   import { analyzeTrack, type TrackAnalysis } from './lib/analysis';
+  import { DemoAttract } from './lib/demo';
   import { VisualEngine } from './lib/engine';
   import { Player } from './lib/player';
   import UrlScreen from './UrlScreen.svelte';
@@ -25,16 +26,26 @@
   let engine: VisualEngine | null = null;
   let player: Player | null = null;
   let audioCtx: AudioContext | null = null;
+  /** Festive attract mode behind the home screen (the real renderer, no track). */
+  let demo: DemoAttract | null = null;
   let uiTimer: ReturnType<typeof setTimeout> | null = null;
   let posTimer: ReturnType<typeof setInterval> | null = null;
 
   // ── lifecycle of one track ────────────────────────────────────────────────
+
+  function startDemo(): void {
+    if (demo || !canvas) return;
+    demo = new DemoAttract(canvas, CONFIG);
+    demo.start();
+  }
 
   function teardown(): void {
     if (posTimer) clearInterval(posTimer);
     posTimer = null;
     if (uiTimer) clearTimeout(uiTimer);
     uiTimer = null;
+    demo?.stop();
+    demo = null;
     engine?.stop();
     engine = null;
     player?.stop();
@@ -101,6 +112,7 @@
       teardown();
       errorMsg = err instanceof Error ? err.message : 'something went wrong';
       phase = 'error';
+      startDemo(); // the error screen keeps the festive backdrop too
     }
   }
 
@@ -161,6 +173,7 @@
     playing = false;
     position = 0;
     phase = 'input';
+    startDemo();
   }
 
   function toggleFullscreen(): void {
@@ -187,6 +200,7 @@
   }
 
   onMount(() => {
+    startDemo();
     const onPointerMove = (): void => {
       if (phase === 'playing') pokeUI();
     };

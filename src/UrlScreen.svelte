@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * The entry screen: one elegant input for a YouTube link, one action, and
-   * calm progress/error text while the server downloads and the browser
-   * analyzes the track. No menus, no settings.
+   * The entry screen: a glowing wordmark, the link input and the generate
+   * action — all floating over the live attract-mode visuals (the real
+   * renderer runs behind this screen). Progress and errors stay calm.
    */
   import { fade } from 'svelte/transition';
 
@@ -32,8 +32,10 @@
 
 <div class="overlay" transition:fade={{ duration: 600 }}>
   <div class="stack">
+    <h1 class="wordmark">vokali</h1>
+
     {#if phase === 'error'}
-      <p class="status">{error}</p>
+      <p class="status error">{error}</p>
       <button class="action" onclick={onRetry}>try again</button>
     {:else if phase === 'input'}
       <input
@@ -73,52 +75,92 @@
     z-index: 10;
     display: grid;
     place-items: center;
-    background: rgba(5, 5, 8, 0.6);
-    backdrop-filter: blur(6px);
+    /* Only a soft vignette: the live visuals behind must stay visible. */
+    background: radial-gradient(ellipse 70% 60% at 50% 50%, rgba(5, 5, 8, 0.62) 30%, rgba(5, 5, 8, 0.15) 100%);
   }
 
   .stack {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 1.8rem;
+    gap: 2rem;
     padding: 0 1.5rem;
-    width: min(420px, 90vw);
+    width: min(460px, 90vw);
+  }
+
+  .wordmark {
+    margin: 0;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 1.6rem;
+    font-weight: 200;
+    letter-spacing: 0.62em;
+    text-indent: 0.62em;
+    text-transform: lowercase;
+    text-shadow:
+      0 0 18px rgba(124, 58, 237, 0.85),
+      0 0 48px rgba(192, 38, 211, 0.45);
+    animation: glow 4.5s ease-in-out infinite;
+  }
+
+  @keyframes glow {
+    0%,
+    100% {
+      text-shadow:
+        0 0 14px rgba(124, 58, 237, 0.6),
+        0 0 40px rgba(192, 38, 211, 0.3);
+    }
+    50% {
+      text-shadow:
+        0 0 24px rgba(124, 58, 237, 0.95),
+        0 0 64px rgba(192, 38, 211, 0.6),
+        0 0 90px rgba(56, 189, 248, 0.25);
+    }
   }
 
   .link {
     width: 100%;
-    background: none;
-    border: none;
-    border-bottom: 1px solid rgba(207, 208, 221, 0.25);
-    padding: 0.6rem 0.2rem;
-    color: #e8e9f2;
+    background: rgba(5, 5, 8, 0.55);
+    border: 1px solid rgba(232, 233, 242, 0.35);
+    border-radius: 999px;
+    padding: 0.85rem 1.4rem;
+    color: #ffffff;
     font-family: inherit;
-    font-size: 0.85rem;
+    font-size: 0.95rem;
     font-weight: 300;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     text-align: center;
-    transition: border-color 0.5s ease;
+    transition:
+      border-color 0.4s ease,
+      box-shadow 0.4s ease;
   }
 
   .link:focus {
     outline: none;
-    border-bottom-color: rgba(207, 208, 221, 0.6);
+    border-color: rgba(192, 38, 211, 0.8);
+    box-shadow:
+      0 0 0 1px rgba(192, 38, 211, 0.5),
+      0 0 28px rgba(124, 58, 237, 0.45);
   }
 
   .link::placeholder {
-    color: rgba(143, 144, 163, 0.6);
+    color: rgba(224, 224, 240, 0.55);
   }
 
   .status {
-    color: #8f90a3;
-    font-size: 0.72rem;
+    color: #e0e1ee;
+    font-size: 0.78rem;
     font-weight: 300;
-    letter-spacing: 0.18em;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
     text-align: center;
     line-height: 1.8;
-    max-width: 30ch;
+    max-width: 32ch;
+    text-shadow: 0 1px 8px rgba(5, 5, 8, 0.9);
+  }
+
+  .status.error {
+    color: #ffd9ec;
   }
 
   .action {
@@ -127,40 +169,44 @@
     border: none;
     cursor: pointer;
     padding: 2.4rem;
-    color: #cfd0dd;
+    color: #ffffff;
     font-family: inherit;
-    font-size: 0.72rem;
-    font-weight: 300;
+    font-size: 0.74rem;
+    font-weight: 400;
     letter-spacing: 0.5em;
     text-transform: uppercase;
     text-indent: 0.5em;
-    transition: color 0.8s ease;
+    transition: color 0.6s ease;
   }
 
   .action:hover:not(:disabled) {
-    color: #ffffff;
+    color: #f0abfc;
   }
 
   .action:focus-visible {
-    outline: 1px solid rgba(207, 208, 221, 0.5);
+    outline: 1px solid rgba(240, 171, 252, 0.7);
     outline-offset: 8px;
     border-radius: 999px;
   }
 
   .action:disabled {
     cursor: default;
-    opacity: 0.35;
+    opacity: 0.4;
   }
 
+  /* A glowing ring around the word: violet core, cyan halo, slow breath. */
   .ring {
     position: absolute;
     inset: 0;
     margin: auto;
-    width: 72px;
-    height: 72px;
+    width: 76px;
+    height: 76px;
     border-radius: 50%;
-    border: 1px solid rgba(207, 208, 221, 0.35);
-    animation: breathe 4.5s ease-in-out infinite;
+    border: 1px solid rgba(240, 171, 252, 0.75);
+    box-shadow:
+      0 0 18px rgba(124, 58, 237, 0.55),
+      inset 0 0 14px rgba(124, 58, 237, 0.35);
+    animation: breathe 3.6s ease-in-out infinite;
     pointer-events: none;
   }
 
@@ -168,24 +214,33 @@
     0%,
     100% {
       transform: scale(1);
-      opacity: 0.45;
+      opacity: 0.65;
+      box-shadow:
+        0 0 12px rgba(124, 58, 237, 0.4),
+        inset 0 0 10px rgba(124, 58, 237, 0.25);
     }
     50% {
-      transform: scale(1.14);
-      opacity: 0.95;
+      transform: scale(1.16);
+      opacity: 1;
+      box-shadow:
+        0 0 30px rgba(192, 38, 211, 0.75),
+        0 0 60px rgba(56, 189, 248, 0.25),
+        inset 0 0 18px rgba(192, 38, 211, 0.45);
     }
   }
 
   .bar {
     width: 100%;
-    height: 1px;
-    background: rgba(207, 208, 221, 0.12);
+    height: 2px;
+    border-radius: 2px;
+    background: rgba(232, 233, 242, 0.18);
     overflow: hidden;
   }
 
   .fill {
     height: 100%;
-    background: rgba(207, 208, 221, 0.75);
+    background: linear-gradient(90deg, #7c3aed, #c026d3, #38bdf8);
+    box-shadow: 0 0 12px rgba(192, 38, 211, 0.7);
     transition: width 0.25s ease;
   }
 
