@@ -171,6 +171,13 @@ export interface LyricsConfig {
 
 export interface LyricsMotionConfig {
   enabled: boolean;
+  /**
+   * Décalage global des paroles, en secondes.
+   * Négatif = les paroles arrivent EN AVANCE sur la musique
+   * (utile si tu les sens arriver trop tard) ; positif = en retard.
+   * Les LRC de LRCLIB sont souvent calées ~0,1–0,2 s tard.
+   */
+  syncOffset: number;
   beatStrengthFloor: number;
   snapTolerance: number;
   /** 1 = quarter notes, 2 = eighth notes, 4 = sixteenths. */
@@ -332,6 +339,7 @@ export const CONFIG: Config = {
     chorusMinLength: 12,
     motion: {
       enabled: true,
+      syncOffset: -0.3,
       beatStrengthFloor: 0.18,
       snapTolerance: 0.09,
       subdivision: 2,

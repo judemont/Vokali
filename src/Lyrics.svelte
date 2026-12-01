@@ -296,7 +296,8 @@
    * boucle rAF et, en secours, par un intervalle (onglet étranglé, veille).
    */
   function update(): void {
-    const raw = getTime();
+    // syncOffset < 0 = les paroles arrivent en avance sur la musique.
+    const raw = getTime() - cfg.syncOffset;
     const t = Number.isFinite(raw) ? raw : 0;
     const i = findLine(t);
     if (i !== idx) showLine(i);
