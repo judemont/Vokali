@@ -6,7 +6,7 @@
    */
   import { fade } from 'svelte/transition';
 
-  type ScreenPhase = 'input' | 'downloading' | 'decoding' | 'analyzing' | 'error';
+  type ScreenPhase = 'input' | 'loading' | 'missing' | 'error';
 
   interface Props {
     phase: ScreenPhase;
@@ -16,9 +16,11 @@
     error: string;
     onSubmit: (url: string) => void;
     onRetry: () => void;
+    /** « Paroles introuvables » → jouer quand même. */
+    onPlayAnyway: () => void;
   }
 
-  let { phase, status, progress, error, onSubmit, onRetry }: Props = $props();
+  let { phase, status, progress, error, onSubmit, onRetry, onPlayAnyway }: Props = $props();
 
   let url = $state('');
 
@@ -37,6 +39,13 @@
     {#if phase === 'error'}
       <p class="status error">{error}</p>
       <button class="action" onclick={onRetry}>try again</button>
+    {:else if phase === 'missing'}
+      <p class="status error">{error}</p>
+      <button class="action" onclick={onPlayAnyway}>
+        <span class="ring" aria-hidden="true"></span>
+        <span class="label">play without lyrics</span>
+      </button>
+      <button class="link-button" onclick={onRetry}>change track</button>
     {:else if phase === 'input'}
       <input
         class="link"
@@ -161,6 +170,30 @@
 
   .status.error {
     color: #ffd9ec;
+  }
+
+  .link-button {
+    background: none;
+    border: none;
+    padding: 0.4rem;
+    color: rgba(224, 224, 240, 0.65);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 300;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: color 0.4s ease;
+  }
+
+  .link-button:hover {
+    color: #ffffff;
+  }
+
+  .link-button:focus-visible {
+    outline: 1px solid rgba(240, 171, 252, 0.6);
+    outline-offset: 4px;
+    border-radius: 6px;
   }
 
   .action {

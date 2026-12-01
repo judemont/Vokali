@@ -12,6 +12,8 @@
 
 import type { TrackAnalysis } from './analysis';
 import type { Config } from './config';
+import type { Lyrics } from './lyrics';
+import type { LineMotion } from './motion';
 import { Player } from './player';
 import { Renderer } from './visual';
 import { Timeline } from './timeline';
@@ -24,15 +26,20 @@ export class VisualEngine {
   private raf = 0;
   private last = 0;
   private running = false;
+  /** Détection de gel de l'horloge audio (AudioContext suspendu par le navigateur). */
+  private lastT = 0;
+  private stalled = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
     analysis: TrackAnalysis,
     private readonly player: Player,
-    cfg: Config
+    cfg: Config,
+    lyrics?: Lyrics,
+    motion?: LineMotion[]
   ) {
     this.renderer = new Renderer(canvas, cfg); // throws fast without WebGL
-    this.timeline = new Timeline(analysis, cfg);
+    this.timeline = new Timeline(analysis, cfg, lyrics, motion);
     // Loop back to the start: visuals must follow.
     player.onLoop = () => this.timeline.reset(0);
   }
@@ -89,6 +96,19 @@ export class VisualEngine {
 
     // The audio clock drives everything — the picture IS the music's position.
     const t = this.player.currentTime;
+    // Garde-fou : si l'horloge audio est figée alors que la lecture est
+    // active, on tente de réveiller l'AudioContext (sinon tout gèle).
+    if (this.player.playing && Math.abs(t - this.lastT) < 1e-4) {
+      this.stalled += dt;
+      if (this.stalled > 1.5) {
+        this.player.ensureRunning();
+        this.stalled = 0;
+      }
+    } else {
+      this.stalled = 0;
+    }
+    this.lastT = t;
+
     const state = this.timeline.sample(t, dt);
     this.renderer.render(state, dt);
   };

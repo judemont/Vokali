@@ -1,10 +1,13 @@
 /**
  * PLAYER — Web Audio playback of the decoded track.
  *
- * Minimal on purpose: play, pause, seek, loop. Position tracking is done via
- * the AudioContext clock (offset + elapsed), which stays perfectly in sync
- * with what the listener hears — the timeline reads `currentTime` every frame
- * and the picture follows the music sample-accurately.
+ * Minimal on purpose: play, pause, seek, optional loop. Position tracking is
+ * done via the AudioContext clock (offset + elapsed), which stays perfectly in
+ * sync with what the listener hears — the timeline reads `currentTime` every
+ * frame and the picture follows the music sample-accurately.
+ *
+ * With `loop` off (the app's default), the end of the last sample stops the
+ * player and calls `onEnded`, so the UI can go back to the home screen.
  */
 
 export class Player {
@@ -15,6 +18,8 @@ export class Player {
 
   /** Called when the track finishes and loops back to the start. */
   onLoop: (() => void) | null = null;
+  /** Called when the track finishes and is NOT looped (fin de soirée). */
+  onEnded: (() => void) | null = null;
 
   constructor(
     private readonly ctx: AudioContext,
@@ -53,6 +58,9 @@ export class Player {
         this.offset = 0;
         this.play();
         this.onLoop?.();
+      } else {
+        // Piste terminée : l'appelant décide (retour à l'accueil, fondu…).
+        this.onEnded?.();
       }
     };
     this.source = src;
@@ -80,5 +88,17 @@ export class Player {
     this.pause();
     this.offset = 0;
     this.onLoop = null;
+    this.onEnded = null;
+  }
+
+  /**
+   * Garde-fou anti-gel : certains navigateurs suspendent l'AudioContext
+   * (interruption système, économie d'énergie…) et l'horloge audio se fige —
+   * les visuels et les paroles avec elle. On relance silencieusement.
+   */
+  ensureRunning(): void {
+    if (this._playing && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => undefined);
+    }
   }
 }

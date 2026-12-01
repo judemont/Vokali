@@ -519,6 +519,15 @@ function estimateTempo(
   return { period, phase: phase * hopTime };
 }
 
+/** Échantillonne une courbe par-frame (interpolation linéaire) au temps t. */
+export function sampleCurve(curve: Float32Array, hopTime: number, t: number): number {
+  const fi = Math.min(curve.length - 1, Math.max(0, t / hopTime));
+  const i0 = Math.floor(fi);
+  const i1 = Math.min(i0 + 1, curve.length - 1);
+  const frac = fi - i0;
+  return (curve[i0] ?? 0) + ((curve[i1] ?? 0) - (curve[i0] ?? 0)) * frac;
+}
+
 /* ── section segmentation + palette assignment ────────────────────────────── */
 
 function detectSections(

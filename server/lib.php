@@ -284,3 +284,103 @@ function vk_prettify_error(string $message): string
     }
     return 'the download failed — ' . mb_substr($message, 0, 160);
 }
+
+/* ── HTTP sortant + LRCLIB (paroles) ─────────────────────────────────────── */
+
+/** Base de l'API LRCLIB (surchargeable pour les tests). */
+function vk_lrclib_base(): string
+{
+    return getenv('LRCLIB_API') ?: 'https://lrclib.net/api';
+}
+
+/** Requête LRCLIB : ['code' => int, 'body' => string] (code 0 = injoignable). */
+function vk_lrclib_query(string $path, array $params): array
+{
+    $url = vk_lrclib_base() . $path . '?' . http_build_query(
+        array_filter($params, static fn ($v): bool => $v !== '')
+    );
+    return vk_http_get($url, 10);
+}
+
+/**
+ * Requête HTTP GET sortante : curl si disponible (la plupart des hosts),
+ * sinon file_get_contents avec contexte. Renvoie ['code' => int, 'body' => string].
+ * Un code 0 = requête impossible (réseau bloqué, DNS…).
+ */
+function vk_http_get(string $url, int $timeoutS): array
+{
+    // LRCLIB demande un User-Agent descriptif — on s'exécute proprement.
+    $ua = 'Vokali/1.0 (music visualizer; https://github.com/jdm/vokali)';
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return ['code' => 0, 'body' => 'curl_init failed'];
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_TIMEOUT => $timeoutS,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_USERAGENT => $ua,
+        ]);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $err = curl_error($ch);
+        curl_close($ch);
+        if ($body === false) {
+            return ['code' => 0, 'body' => $err !== '' ? $err : 'request failed'];
+        }
+        return ['code' => $code, 'body' => (string) $body];
+    }
+    $context = stream_context_create([
+        'http' => [
+            'method' => 'GET',
+            'timeout' => $timeoutS,
+            'header' => "User-Agent: $ua\r\n",
+            'ignore_errors' => true,
+        ],
+    ]);
+    $body = @file_get_contents($url, false, $context);
+    if ($body === false) {
+        return ['code' => 0, 'body' => 'request failed (allow_url_fopen disabled?)'];
+    }
+    $code = 0;
+    foreach ($http_response_header ?? [] as $header) {
+        if (preg_match('#^HTTP/\S+\s+(\d+)#', (string) $header, $m)) {
+            $code = (int) $m[1];
+        }
+    }
+    return ['code' => $code, 'body' => (string) $body];
+}
+
+/**
+ * Nettoie un titre de vidéo YouTube et le sépare en [artiste, morceau] :
+ * « Alan Walker - Faded (Official Video) [4K] » → ['Alan Walker', 'Faded'].
+ * Les mentions entre parenthèses/crochets typiques de YouTube sont retirées
+ * (« Official Video », « MV », « Remaster », …), les autres conservées
+ * (« Remix » peut être significatif). Les « feat./ft. X » de fin sont retirés
+ * pour améliorer le matching LRCLIB.
+ */
+function vk_split_title(string $title): array
+{
+    $t = str_replace(['’', '‘', '“', '”'], ["'", "'", '"', '"'], $title);
+    $noise = 'official|video|audio|lyric|lyrics|visualizer|remaster|remastered|hd|4k|mv|m/v|clip|premiere|première|pre-save|version|sub|espanol|español|color coded|cover art';
+    $t = (string) preg_replace_callback('#\(([^)]*)\)#', function (array $m) use ($noise): string {
+        return preg_match('#\b(' . $noise . ')\b#i', $m[1]) === 1 ? ' ' : $m[0];
+    }, $t);
+    $t = (string) preg_replace_callback('#\[([^\]]*)\]#', function (array $m) use ($noise): string {
+        return preg_match('#\b(' . $noise . ')\b#i', $m[1]) === 1 ? ' ' : $m[0];
+    }, $t);
+    $t = trim((string) preg_replace('#\s+#', ' ', $t));
+
+    if (preg_match('#^(.*?)\s+[-–—]\s+(.*)$#', $t, $m) === 1) {
+        $artist = trim($m[1]);
+        $track = trim($m[2]);
+    } else {
+        $artist = '';
+        $track = $t;
+    }
+    // « Despacito ft. Daddy Yankee » → « Despacito » (meilleur matching).
+    $track = trim((string) preg_replace('#\s+(feat\.?|ft\.?)\s+.*$#i', '', $track));
+    return [$artist, $track];
+}

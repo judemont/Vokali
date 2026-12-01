@@ -16,9 +16,11 @@
  * Zero allocation per frame: one persistent FrameState is filled in place.
  */
 
-import { assignPalettes, type BeatEvent, type OnsetEvent, type SectionInfo, type TrackAnalysis } from './analysis';
+import { assignPalettes, sampleCurve, type BeatEvent, type OnsetEvent, type SectionInfo, type TrackAnalysis } from './analysis';
 import { hexToRgb, hueShift, mixRgb, type Rgb } from './color';
 import type { Config } from './config';
+import type { Lyrics } from './lyrics';
+import type { LineMotion } from './motion';
 
 /** Frequency bands, in the order the shader indexes them. */
 export enum Band {
@@ -34,6 +36,15 @@ export interface SpawnEvent {
   strength: number;
   /** Deterministic seed → deterministic spawn position (replayable art). */
   seed: number;
+}
+
+/** Une ligne de paroles comme événement visuel : un bloom à son début. */
+interface LyricEvent {
+  time: number;
+  /** Taille du bloom, dérivée de l'énergie musicale de l'instant + refrain. */
+  strength: number;
+  /** Les refrains pulsent en plus, comme des kicks doux. */
+  chorus: boolean;
 }
 
 /** Everything the renderer needs for one frame. Reused, never reallocated. */
@@ -64,6 +75,7 @@ export class Timeline {
   private midCursor = 0;
   private highCursor = 0;
   private beatCursor = 0;
+  private lyricCursor = 0;
   private lastTime = 0;
 
   private pulse = 0;
@@ -80,9 +92,14 @@ export class Timeline {
     colors: new Float32Array(15)
   };
 
+  /** Bloom visuel au début de chaque ligne de paroles (calé sur l'énergie). */
+  private readonly lyricEvents: LyricEvent[] = [];
+
   constructor(
     private readonly analysis: TrackAnalysis,
-    private readonly cfg: Config
+    private readonly cfg: Config,
+    lyrics?: Lyrics,
+    motion?: LineMotion[]
   ) {
     this.paletteColors = cfg.palettes.map((p): PaletteColors => [
       hexToRgb(p.bgA),
@@ -98,6 +115,32 @@ export class Timeline {
       analysis.sections,
       cfg.palettes.map((p) => p.energyRange)
     );
+    // Les paroles deviennent des événements visuels : à chaque ligne, un bloom
+    // dimensionné par la loudness de l'instant ; les refrains pulsent en plus.
+    // En mode punch/slam, chaque MOT révélé fleurit aussi le décor
+    // (`lyrics.motion.wordBloom`) : le texte et l'image respirent ensemble.
+    if (lyrics) {
+      const bloom = cfg.lyrics.motion.enabled ? cfg.lyrics.motion.wordBloom : 0;
+      for (let li = 0; li < lyrics.lines.length; li++) {
+        const line = lyrics.lines[li];
+        const energy = sampleCurve(analysis.loudness, analysis.hopTime, line.time);
+        this.lyricEvents.push({
+          time: line.time,
+          strength: line.chorus ? 0.75 + 0.25 * energy : 0.3 + 0.5 * energy,
+          chorus: line.chorus
+        });
+        const lineMotion = motion?.[li];
+        if (!lineMotion || lineMotion.mode === 'flow' || bloom <= 0) continue;
+        for (let w = 1; w < lineMotion.cues.length; w++) {
+          const cue = lineMotion.cues[w];
+          this.lyricEvents.push({
+            time: cue.time,
+            strength: bloom * (0.35 + 0.5 * cue.strength),
+            chorus: false
+          });
+        }
+      }
+    }
   }
 
   /**
@@ -115,6 +158,7 @@ export class Timeline {
       this.collectSpawns(this.analysis.onsets.mid, this.midCursor, Band.Mid, window, (c) => (this.midCursor = c));
       this.collectSpawns(this.analysis.onsets.high, this.highCursor, Band.High, window, (c) => (this.highCursor = c));
       this.collectBeats(this.analysis.beats, window);
+      this.collectLyrics(window);
     }
     this.lastTime = t;
 
@@ -147,6 +191,7 @@ export class Timeline {
     this.midCursor = firstIndexAtOrAfter(this.analysis.onsets.mid, t);
     this.highCursor = firstIndexAtOrAfter(this.analysis.onsets.high, t);
     this.beatCursor = firstIndexAtOrAfter(this.analysis.beats, t);
+    this.lyricCursor = firstIndexAtOrAfter(this.lyricEvents, t);
     this.pulse = 0;
     this.flash = 0;
     this.state.spawns.length = 0;
@@ -198,6 +243,30 @@ export class Timeline {
       }
     }
     this.beatCursor = i;
+  }
+
+  /**
+   * Chaque ligne de paroles déclenche un bloom ; un refrain pulse et illumine
+   * le fond comme un kick doux — le texte EST un événement musical.
+   */
+  private collectLyrics(window: Readonly<[number, number]>): void {
+    let i = this.lyricCursor;
+    for (; i < this.lyricEvents.length; i++) {
+      const ev = this.lyricEvents[i];
+      if (ev.time > window[1]) break;
+      if (ev.time > window[0]) {
+        this.state.spawns.push({
+          band: Band.Mid,
+          strength: ev.strength,
+          seed: (i + 1) * 1013904223
+        });
+        if (ev.chorus) {
+          this.pulse = Math.max(this.pulse, 0.85);
+          this.flash = Math.min(1, this.flash + 0.25);
+        }
+      }
+    }
+    this.lyricCursor = i;
   }
 
   /** Section palette at time t, crossfading near boundaries, plus hue drift. */

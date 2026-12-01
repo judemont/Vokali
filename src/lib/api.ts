@@ -20,7 +20,8 @@
  *
  * The PHP side must then allow that origin (ALLOWED_ORIGIN env var).
  */
-const raw = (import.meta.env as unknown as Record<string, unknown>).VITE_API_URL;
+const env = (import.meta as unknown as { env?: Record<string, unknown> }).env;
+const raw = env?.VITE_API_URL;
 
 export const API_BASE: string = typeof raw === 'string' ? raw.replace(/\/+$/, '') : '';
 
