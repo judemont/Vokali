@@ -1,0 +1,22 @@
+{
+  "name": "vokali",
+  "version": "2.0.0",
+  "private": true,
+  "description": "An ambient music visualizer: paste a YouTube link, the audio is downloaded and analyzed in full, and the piece paints the music in flowing color.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:server": "php -S 127.0.0.1:${PORT:-8787} -t server",
+    "server": "php -S 127.0.0.1:${PORT:-8787} -t server",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "svelte": "^5.19.0",
+    "svelte-check": "^4.1.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}
