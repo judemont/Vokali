@@ -204,9 +204,54 @@ export function buildMotion(
   return lyrics.lines.map((line): LineMotion => {
     const words = line.text.split(/\s+/).filter((w) => w !== '');
     if (words.length === 0) return EMPTY;
+    // Timestamps mot par mot du word-sync LRCLIB quand ils existent :
+    // prioritaires sur la grille estimée, ils collent à la voix même sur un
+    // morceau live. Sans word-sync, grille de beats.
+    const cues =
+      cuesFromWordTimes(line, words.length, analysis, beats, cfg) ??
+      cuesFor(line, words.length, beats, analysis, cfg);
     return {
       mode: pickMode(line, analysis, cfg),
-      cues: cuesFor(line, words.length, beats, analysis, cfg)
+      cues
     };
   });
+}
+
+/**
+ * Cues depuis les vrais timestamps de mots (line.wordTimes, remplis par le
+ * word-sync LRCLIB). La force d'appui reste musicale : énergie des basses à
+ * l'instant du mot + bonus si un kick tombe dessus.
+ */
+function cuesFromWordTimes(
+  line: LyricLine,
+  count: number,
+  analysis: TrackAnalysis,
+  beats: readonly BeatEvent[],
+  cfg: LyricsMotionConfig
+): WordCue[] | null {
+  const wt = line.wordTimes;
+  if (!wt || wt.length === 0) return null;
+  const lo = line.time - 0.5;
+  const hi = line.end + 0.5;
+  const minGap = Math.min(cfg.minCueGap, Math.max(0.05, (line.end - line.time) / Math.max(1, count)));
+  const cues: WordCue[] = [];
+  let last = lo;
+  for (let w = 0; w < count; w++) {
+    let t = wt[w];
+    if (t === undefined || !Number.isFinite(t)) {
+      t = line.time + ((line.end - line.time) * w) / Math.max(1, count);
+    }
+    t = Math.min(Math.max(t, last + minGap), hi);
+    last = t;
+    const bass = sampleCurve(analysis.low, analysis.hopTime, t);
+    let strength = Math.min(1, 0.35 + bass * 0.9);
+    for (const b of beats) {
+      if (Math.abs(b.time - t) < 0.06) {
+        strength = Math.max(strength, b.strength);
+        break;
+      }
+    }
+    cues.push({ time: t, strength });
+  }
+  return cues;
 }

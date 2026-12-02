@@ -7,7 +7,7 @@ Because the whole track is known in advance, the visuals are not reactive guesse
 - **App shell:** Electron. The main process (`electron/main.ts`, strict TS) owns the window, the downloads and the local library; the renderer is sandboxed (`contextIsolation`, no Node) and talks only through a typed IPC bridge (`window.vokali`, exposed by `electron/preload.ts`, typed in `src/lib/ipc.ts`). **No server, no PHP, no CORS, no account.**
 - **Downloader:** `yt-dlp`, auto-installed on **first launch** into the app's data dir from the official GitHub release (SHA256 verified against the release sums), and **self-heals** — if an extraction fails, the binary is re-downloaded once and the request retried. A system `yt-dlp` can be forced with `VOKALI_YTDLP=/path/to/yt-dlp`.
 - **Library:** every downloaded track stays in `~/.config/Vokali/tracks/` (Linux) and replays instantly from the home screen — no re-download, no network.
-- **Lyrics:** LRCLIB, fetched directly by the app (public API, CORS `*`).
+- **Lyrics:** LRCLIB for the text and — for most popular tracks — for the **word-level timing too**: the `lyricsfile` field carries a YAML with one `start_ms` per word (`hasWordSync`). Zero computation, nothing to download, and usually more accurate than a transcription would be on sung audio. Tracks without word sync fall back to per-line LRC timestamps and the beat grid of `motion.ts`, so lyrics never freeze or drift.
 - **Renderer:** Svelte 5 + TypeScript (strict, no `any`) + Vite. Raw WebGL (WebGL2, WebGL1 fallback) — one full-screen quad, one fragment shader, everything on the GPU. **Zero runtime dependencies beyond Svelte.**
 - **Performance:** analysis of a 3.5-minute track takes ~0.1–1 s once; rendering is one draw call per frame with no per-frame allocation. 60 fps from a laptop to a 4K TV.
 
@@ -63,8 +63,8 @@ The UI shows a calm one-line reason. The usual suspects: private/unavailable vid
 
 ```
 electron/
-├── main.ts        # window, IPC, yt-dlp manager (auto-install + SHA256), downloads, library
-└── preload.ts     # contextBridge: window.vokali (typed in src/lib/ipc-types.ts)
+├── main.ts          # window, IPC, yt-dlp manager (auto-install + SHA256), downloads, library
+├── preload.ts       # contextBridge: window.vokali (typed in src/lib/ipc-types.ts)
 src/
 ├── App.svelte       # phases: input → download → analyze → lyrics → playing (or "no lyrics")
 ├── UrlScreen.svelte # link input + local library + progress / "no lyrics" / error states
@@ -73,7 +73,7 @@ src/
 └── lib/
     ├── config.ts      # EVERY tunable, commented for non-coders
     ├── analysis.ts    # offline full-track analysis (see below)
-    ├── lyrics.ts      # LRC parsing, chorus detection, LRCLIB fetch (direct)
+    ├── lyrics.ts      # LRC + LRCLIB word-sync parsing, chorus detection, fetch
     ├── ipc.ts         # typed bridge to the Electron main (download/read/library)
     ├── ipc-types.ts   # IPC contract shared by main and renderer
     ├── timeline.ts    # walks the analysis + lyrics against the audio clock, per frame
@@ -109,7 +109,7 @@ Lyrics are fetched from **LRCLIB** (public API, no key) using the cleaned video 
 
 ### Word-level choreography (`motion.ts`)
 
-LRC only timestamps whole lines, so each word's moment is computed from the track itself: the offline analysis already knows every kick (detected on the bass) and the tempo, so `buildMotion()` places the words on that grid — kicks first, then the eighth-note subdivision between them, interpolated between consecutive kicks so a live-played tempo doesn't drift. Two words never land closer than `minCueGap`, so nothing double-flashes.
+When LRCLIB has a word-sync file, each word already has its real `start_ms` — `motion.ts` uses it directly (`cuesFromWordTimes`), so words land on the actual vocal. For tracks without word sync, the offline analysis decides instead: it already knows every kick (detected on the bass) and the tempo, so `buildMotion()` places the words on that grid — kicks first, then the eighth-note subdivision between them, interpolated between consecutive kicks so a live-played tempo doesn't drift. Two words never land closer than `minCueGap`, so nothing double-flashes.
 
 Each line then gets a style, chosen from what the music is doing:
 
@@ -136,6 +136,7 @@ Open [`src/lib/config.ts`](src/lib/config.ts) — every knob is commented in pla
 | More / fewer circles | `analysis.bands.*.onsetThreshold` (lower = more sensitive) |
 | Punchier kick pulse | `visual.beatPulse.strength` (keep ≤ 0.15) |
 | More palette changes | `analysis.sections.noveltySigma` ↓ or `maxSections` ↑ |
+| Ignore word-level timing (line-level only) | `lyrics.wordSync.enabled: false` |
 | Fewer / more lyrics counted as chorus | `lyrics.chorusMinRepeats` ↑ / ↓, `chorusMinLength` |
 | Different color journeys | the `palettes` array + their `energyRange`s |
 | Bigger calmer washes | `visual.circles.mid.radiusMax` ↑, `opacity` ↓, `fadeTime` ↑ |

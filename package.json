@@ -33,6 +33,7 @@
     "files": [
       "dist/**",
       "dist-electron/**",
+      "package.json",
       "build/icon.png"
     ],
     "linux": {

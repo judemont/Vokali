@@ -1,12 +1,18 @@
 /**
- * LYRICS — parsing LRC, détection des refrains, fetch via le backend.
+ * LYRICS — parsing LRC + word-sync LRCLIB, détection des refrains, fetch LRCLIB.
  *
  * Les paroles ne sont pas un calque passif : chaque ligne porte l'énergie
  * musicale de son instant (lue dans l'analyse offline) et un flag « refrain »
  * (ligne répétée ≥ N fois). La timeline s'en sert pour réagir visuellement au
  * début de chaque ligne ; l'overlay karaoké s'en sert pour la taille et le
- * glow. Le remplissage au sein d'une ligne est interpolé entre ses timestamps
- * (LRC ne synchronise que par ligne).
+ * glow.
+ *
+ * Le timing MOT PAR MOT vient directement de LRCLIB : pour la plupart des
+ * titres populaires, le champ `lyricsfile` contient un YAML avec un
+ * `start_ms` par mot (champ `hasWordSync`). Aucun modèle local, aucune
+ * transcription : instantané et souvent plus fidèle que Whisper sur de la
+ * musique. Quand un titre n'a pas de word-sync, la ligne retombe sur la
+ * grille de beats (motion.ts) ou une répartition régulière (evenMotion).
  */
 
 import type { LyricsConfig } from './config';
@@ -19,6 +25,12 @@ export interface LyricLine {
   text: string;
   /** Ligne répétée ≥ N fois → refrain : plus grande, glow renforcé. */
   chorus: boolean;
+  /**
+   * Timestamps mot par mot (secondes), fournis par le word-sync de LRCLIB
+   * (champ `lyricsfile`). Undefined sinon : motion.ts retombe alors sur sa
+   * grille de beats.
+   */
+  wordTimes?: number[];
 }
 
 export interface Lyrics {
@@ -101,6 +113,111 @@ export function detectChorus(lines: LyricLine[], cfg: LyricsConfig): void {
   }
 }
 
+/* ── word-sync LRCLIB (champ `lyricsfile`, YAML avec start_ms par mot) ──────── */
+
+/**
+ * LRCLIB joint à certaines entrées un `lyricsfile` YAML :
+ *   lines:
+ *   - text: You were the shadow to my light, did you feel us?
+ *     start_ms: 11080
+ *     end_ms: 15601
+ *     words:
+ *     - text: 'You '
+ *       start_ms: 11080
+ *     ...
+ * On ne parse que ce sous-ensemble strict (pas de lib YAML) : les lignes
+ * commencent par « - text: » en colonne 0, les mots par « - text: » indenté.
+ */
+export function parseLyricsFile(yaml: string, duration: number): LyricLine[] | null {
+  if (!yaml.includes('start_ms:')) return null;
+  interface RawWord { text: string; t: number | null }
+  interface RawLine { text: string; start: number | null; end: number | null; words: RawWord[] }
+  const raw: RawLine[] = [];
+  let cur: RawLine | null = null;
+  let inWords = false;
+  let lastWord: RawWord | null = null;
+  for (const line of yaml.split('\n')) {
+    let m: RegExpExecArray | null;
+    if ((m = /^- text: (.*)$/.exec(line)) !== null) {
+      cur = { text: yamlScalar(m[1]), start: null, end: null, words: [] };
+      raw.push(cur);
+      inWords = false;
+      lastWord = null;
+    } else if ((m = /^\s+- text: (.*)$/.exec(line)) !== null && cur !== null) {
+      lastWord = { text: yamlScalar(m[1]), t: null };
+      cur.words.push(lastWord);
+      inWords = true;
+    } else if ((m = /^\s+words:\s*$/.exec(line)) !== null) {
+      inWords = true;
+      lastWord = null;
+    } else if ((m = /^\s+start_ms: (\d+)/.exec(line)) !== null) {
+      if (inWords && lastWord !== null) lastWord.t = Number(m[1]) / 1000;
+      else if (cur !== null) cur.start = Number(m[1]) / 1000;
+    } else if ((m = /^\s+end_ms: (\d+)/.exec(line)) !== null && cur !== null && !inWords) {
+      cur.end = Number(m[1]) / 1000;
+    }
+  }
+  if (raw.length === 0) return null;
+
+  const lines: LyricLine[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i];
+    const nextStart = i + 1 < raw.length ? raw[i + 1].start : null;
+    const prevEnd = i > 0 ? raw[i - 1].end : null;
+    const time: number = r.start ?? prevEnd ?? 0;
+    const end: number = r.end ?? nextStart ?? duration;
+    const line: LyricLine = {
+      time,
+      end: Math.max(end, time + 0.4),
+      text: r.text,
+      chorus: false
+    };
+    // wordTimes : seulement si assez de mots ont un start_ms.
+    const tokens = r.text.split(/\s+/).filter((w) => w !== '');
+    const timed = r.words.filter((w) => w.t !== null);
+    if (tokens.length > 0 && timed.length / tokens.length >= 0.5 && r.words.length > 0) {
+      const n = Math.min(tokens.length, r.words.length);
+      const times: number[] = [];
+      let lastT = line.time;
+      for (let k = 0; k < n; k++) {
+        const t = r.words[k].t;
+        // Interpole les mots sans timestamp entre leurs voisins.
+        const next = r.words.findIndex((w, j) => j > k && w.t !== null);
+        let v: number;
+        if (t !== null) v = t;
+        else if (next > k && r.words[next].t !== null && times.length > 0)
+          v = (times[times.length - 1] + (r.words[next].t as number)) / 2;
+        else v = times.length > 0 ? times[times.length - 1] + 0.12 : line.time;
+        v = Math.min(Math.max(v, lastT + 0.02), line.end + 0.3);
+        lastT = v;
+        times.push(v);
+      }
+      line.wordTimes = times;
+    }
+    lines.push(line);
+  }
+  lines.sort((a, b) => a.time - b.time);
+  return lines;
+}
+
+/** Déquote un scalaire YAML simple ('…' avec '' échappé, "…", ou nu). */
+function yamlScalar(raw: string): string {
+  const v = raw.trim();
+  if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) {
+    return v.slice(1, -1).replace(/''/g, "'");
+  }
+  if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+    try {
+      return JSON.parse(v) as string;
+    } catch {
+      return v.slice(1, -1);
+    }
+  }
+  // Scalaire nu : « # » introduit un commentaire.
+  const hash = v.indexOf(' #');
+  return (hash >= 0 ? v.slice(0, hash) : v).trim();
+}
+
 /* ── LRCLIB (API publique, CORS ouvert) ─────────────────────────────────────── */
 
 /** Base de l'API LRCLIB — publique, sans clé, CORS `*` (fetch direct OK). */
@@ -111,6 +228,10 @@ interface LrcTrack {
   artistName: string;
   duration: number | null;
   syncedLyrics: string | null;
+  /** true si LRCLIB fournit le timing mot par mot (champ lyricsfile). */
+  hasWordSync?: boolean;
+  /** YAML avec start_ms par ligne et par mot, quand hasWordSync. */
+  lyricsfile?: string | null;
 }
 
 /** Bruit classique des titres YouTube, à retirer avant de chercher. */
@@ -169,17 +290,27 @@ function isLrcTrack(value: unknown): value is LrcTrack {
   return typeof v.trackName === 'string' && typeof v.artistName === 'string';
 }
 
-/** Meilleure entrée synchronisée d'une liste, la plus proche en durée. */
-function pickByDuration(list: LrcTrack[], duration: number): LrcTrack | null {
+/** A-t-on un word-sync exploitable (YAML avec start_ms par mot) ? */
+function hasWordSync(entry: LrcTrack): boolean {
+  return typeof entry.lyricsfile === 'string' && entry.lyricsfile.includes('start_ms:');
+}
+
+/**
+ * Meilleure entrée d'une liste : word-sync d'abord (c'est ce qui fait la
+ * qualité karaoké), puis proximité de durée dans la tolérance.
+ */
+function pickBest(list: LrcTrack[], duration: number): LrcTrack | null {
   let best: LrcTrack | null = null;
-  let bestDelta = Number.POSITIVE_INFINITY;
+  let bestScore = -Infinity;
   for (const entry of list) {
     if (typeof entry.syncedLyrics !== 'string' || entry.syncedLyrics.trim() === '') continue;
     if (entry.duration === null) continue;
     const delta = Math.abs(entry.duration - duration);
-    if (delta <= DURATION_TOLERANCE_S && delta < bestDelta) {
+    if (delta > DURATION_TOLERANCE_S) continue;
+    const score = (hasWordSync(entry) ? 1000 : 0) - delta;
+    if (score > bestScore) {
       best = entry;
-      bestDelta = delta;
+      bestScore = score;
     }
   }
   return best;
@@ -217,27 +348,26 @@ export async function fetchLyrics(
       duration: Math.round(duration).toString()
     })}`
   );
-  // 2. Recherche libre, filtrée par durée (une correspondance exacte sans
-  //    paroles synchronisées ne bloque pas la recherche : une autre entrée
-  //    de la même piste peut exister en version synchronisée).
-  const found =
-    (exact !== null && typeof exact.syncedLyrics === 'string' ? exact : null)
-      ?? (await searchBest(track, artist, duration));
+  // 2. Recherche libre, en plus de la correspondance exacte : une autre
+  //    entrée de la même piste peut avoir le word-sync que l'entrée exacte
+  //    n'a pas (radio edit, réédition…).
+  const searched = await lrclibSearch(
+    `/search?${query({ q: artist !== '' ? `${artist} ${track}` : track })}`
+  );
+  const candidates = [...(exact !== null ? [exact] : []), ...searched];
+  const found = pickBest(candidates, duration);
   if (found === null || typeof found.syncedLyrics !== 'string') {
     return { found: false, reason: 'no synchronized lyrics found for this track' };
   }
-  const lines = parseLrc(found.syncedLyrics, duration);
+
+  // Word-sync LRCLIB quand il existe (YAML lyricsfile), sinon LRC par ligne.
+  const lines =
+    (cfg.wordSync.enabled && typeof found.lyricsfile === 'string'
+      ? parseLyricsFile(found.lyricsfile, duration)
+      : null) ?? parseLrc(found.syncedLyrics, duration);
   if (lines.length === 0) {
     return { found: false, reason: 'the lyrics found are not synchronized' };
   }
   detectChorus(lines, cfg);
   return { found: true, lyrics: { lines } };
 }
-
-/** Recherche LRCLIB large, garde la meilleure entrée synchronisée. */
-async function searchBest(track: string, artist: string, duration: number): Promise<LrcTrack | null> {
-  const res = await lrclibSearch(`/search?${query({ q: artist !== '' ? `${artist} ${track}` : track })}`);
-  if (res === null || !Array.isArray(res)) return null;
-  return pickByDuration(res, duration);
-}
-

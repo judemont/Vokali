@@ -231,7 +231,10 @@
     }
   }
 
-  /** Paroles (LRCLIB) — la piste est gardée de côté pendant ce temps. */
+  /**
+   * Paroles LRCLIB : lignes synchronisées +, quand LRCLIB le fournit, le
+   * timing mot par mot (word-sync, instantané — plus de transcription locale).
+   */
   async function fetchLyricsFor(buffer: AudioBuffer, analysis: TrackAnalysis): Promise<void> {
     phase = 'lyrics';
     status = 'fetching lyrics';

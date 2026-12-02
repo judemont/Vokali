@@ -166,6 +166,16 @@ export interface VisualConfig {
 export interface LyricsConfig {
   chorusMinRepeats: number;
   chorusMinLength: number;
+  /**
+   * Timing mot par mot fourni par LRCLIB (champ `lyricsfile` : un YAML avec
+   * un start_ms par mot). Instantané, zéro calcul, et souvent plus fidèle
+   * qu'une transcription sur de la musique. Les titres sans word-sync
+   * retombent sur la grille de beats (motion.ts).
+   */
+  wordSync: {
+    /** false = on ignore le word-sync et on synchronise seulement par ligne. */
+    enabled: boolean;
+  };
   motion: LyricsMotionConfig;
 }
 
@@ -337,6 +347,10 @@ export const CONFIG: Config = {
   lyrics: {
     chorusMinRepeats: 2,
     chorusMinLength: 12,
+    wordSync: {
+      /* Timing mot par mot servi par LRCLIB quand le titre l'a (instantané). */
+      enabled: true
+    },
     motion: {
       enabled: true,
       syncOffset: -0.3,
