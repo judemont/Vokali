@@ -1,28 +1,55 @@
 <script lang="ts">
   /**
-   * The entry screen: a glowing wordmark, the link input and the generate
-   * action — all floating over the live attract-mode visuals (the real
-   * renderer runs behind this screen). Progress and errors stay calm.
+   * L'écran d'accueil de Vokali.
+   *
+   * Trois couches, du calme au mouvement : le wordmark lumineux, l'entrée
+   * (lien YouTube + bouton generate), et la bibliothèque locale — chaque
+   * morceau déjà téléchargé se rejoue sans re-téléchargement. Le tout flotte
+   * au-dessus du mode attract (le vrai renderer tourne derrière l'écran).
+   * Les erreurs et la progression restent calmes : une ligne, jamais d'alerte.
    */
   import { fade } from 'svelte/transition';
+  import type { TrackMeta } from './lib/ipc-types';
 
   type ScreenPhase = 'input' | 'loading' | 'missing' | 'error';
 
   interface Props {
     phase: ScreenPhase;
     status: string;
-    /** 0..1 while analyzing, null otherwise. */
+    /** 0..1 pendant le téléchargement/l'analyse, null sinon. */
     progress: number | null;
+    /** Vitesse du téléchargement (« 2.41MiB/s »), affichée telle quelle. */
+    speed: string;
+    /** Morceaux déjà téléchargés sur la machine, plus récents d'abord. */
+    library: TrackMeta[];
     error: string;
     onSubmit: (url: string) => void;
     onRetry: () => void;
     /** « Paroles introuvables » → jouer quand même. */
     onPlayAnyway: () => void;
+    /** Re-joue un morceau de la bibliothèque (aucun téléchargement). */
+    onPlayTrack: (id: string) => void;
+    /** Retire un morceau de la bibliothèque. */
+    onDeleteTrack: (id: string) => void;
   }
 
-  let { phase, status, progress, error, onSubmit, onRetry, onPlayAnyway }: Props = $props();
+  let {
+    phase,
+    status,
+    progress,
+    speed,
+    library,
+    error,
+    onSubmit,
+    onRetry,
+    onPlayAnyway,
+    onPlayTrack,
+    onDeleteTrack
+  }: Props = $props();
 
   let url = $state('');
+  /** L'entrée est un point de passage : on la vise dès l'ouverture. */
+  let inputEl = $state<HTMLInputElement | undefined>();
 
   const looksLikeYouTube = (u: string): boolean =>
     /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com\/\S+|youtu\.be\/\S+)/i.test(u.trim());
@@ -30,6 +57,26 @@
   function submit(): void {
     if (looksLikeYouTube(url)) onSubmit(url.trim());
   }
+
+  function fmtDuration(seconds: number): string {
+    const s = Math.max(0, Math.round(seconds));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r.toString().padStart(2, '0')}`;
+  }
+
+  /** « il y a 3 jours » — assez pour reconnaître un morceau, pas plus. */
+  function fmtAge(addedAt: number): string {
+    const days = Math.floor((Date.now() - addedAt) / 86_400_000);
+    if (days <= 0) return 'today';
+    if (days === 1) return 'yesterday';
+    if (days < 30) return `${days} days ago`;
+    return `${Math.floor(days / 30)} month${days < 60 ? '' : 's'} ago`;
+  }
+
+  $effect(() => {
+    if (phase === 'input' && inputEl) inputEl.focus();
+  });
 </script>
 
 <div class="overlay" transition:fade={{ duration: 600 }}>
@@ -53,6 +100,7 @@
         spellcheck="false"
         autocomplete="off"
         placeholder="paste a YouTube link"
+        bind:this={inputEl}
         bind:value={url}
         onkeydown={(e) => {
           if (e.key === 'Enter') submit();
@@ -62,9 +110,38 @@
         <span class="ring" aria-hidden="true"></span>
         <span class="label">generate</span>
       </button>
+
+      {#if library.length > 0}
+        <section class="library" aria-label="your tracks">
+          <h2 class="library-title">your tracks</h2>
+          <ul>
+            {#each library as track (track.id)}
+              <li>
+                <button class="row" onclick={() => onPlayTrack(track.id)} title="play {track.title}">
+                  <span class="row-title">{track.title}</span>
+                  <span class="row-meta">
+                    {fmtDuration(track.duration)}
+                    <span class="dot" aria-hidden="true">·</span>
+                    {fmtAge(track.addedAt)}
+                  </span>
+                </button>
+                <button
+                  class="row-delete"
+                  onclick={() => onDeleteTrack(track.id)}
+                  aria-label="remove {track.title}"
+                  title="remove"
+                >
+                  ×
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
     {:else}
       <p class="status">
         {status}{#if progress !== null}&nbsp;&middot;&nbsp;{Math.round(progress * 100)}%{/if}
+        {#if speed}&nbsp;&middot;&nbsp;{speed}{/if}
       </p>
       <div class="bar" aria-hidden="true">
         {#if progress !== null}
@@ -86,6 +163,7 @@
     place-items: center;
     /* Only a soft vignette: the live visuals behind must stay visible. */
     background: radial-gradient(ellipse 70% 60% at 50% 50%, rgba(5, 5, 8, 0.62) 30%, rgba(5, 5, 8, 0.15) 100%);
+    overflow-y: auto;
   }
 
   .stack {
@@ -93,8 +171,8 @@
     flex-direction: column;
     align-items: center;
     gap: 2rem;
-    padding: 0 1.5rem;
-    width: min(460px, 90vw);
+    padding: 3rem 1.5rem;
+    width: min(560px, 90vw);
   }
 
   .wordmark {
@@ -164,7 +242,7 @@
     text-transform: uppercase;
     text-align: center;
     line-height: 1.8;
-    max-width: 32ch;
+    max-width: 34ch;
     text-shadow: 0 1px 8px rgba(5, 5, 8, 0.9);
   }
 
@@ -260,6 +338,124 @@
         0 0 60px rgba(56, 189, 248, 0.25),
         inset 0 0 18px rgba(192, 38, 211, 0.45);
     }
+  }
+
+  /* ── bibliothèque locale ─────────────────────────────────────────────────── */
+
+  .library {
+    width: 100%;
+    margin-top: 0.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .library-title {
+    margin: 0 0 0.2rem;
+    color: rgba(224, 224, 240, 0.55);
+    font-size: 0.68rem;
+    font-weight: 300;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    text-align: center;
+  }
+
+  .library ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 34vh;
+    overflow-y: auto;
+    /* barre de défilement quasi invisible */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(232, 233, 242, 0.2) transparent;
+  }
+
+  .library li {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+  }
+
+  .row {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.9rem;
+    padding: 0.55rem 0.9rem;
+    background: rgba(5, 5, 8, 0.45);
+    border: 1px solid rgba(232, 233, 242, 0.1);
+    border-radius: 10px;
+    color: #e0e1ee;
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      border-color 0.3s ease,
+      background 0.3s ease;
+  }
+
+  .row:hover {
+    border-color: rgba(192, 38, 211, 0.55);
+    background: rgba(124, 58, 237, 0.14);
+  }
+
+  .row:focus-visible {
+    outline: 1px solid rgba(240, 171, 252, 0.7);
+    outline-offset: 2px;
+  }
+
+  .row-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.85rem;
+    font-weight: 300;
+    letter-spacing: 0.02em;
+  }
+
+  .row-meta {
+    flex-shrink: 0;
+    color: rgba(224, 224, 240, 0.5);
+    font-size: 0.66rem;
+    font-weight: 300;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .dot {
+    margin: 0 0.35rem;
+    opacity: 0.6;
+  }
+
+  .row-delete {
+    flex-shrink: 0;
+    width: 34px;
+    border: 1px solid rgba(232, 233, 242, 0.1);
+    border-radius: 10px;
+    background: rgba(5, 5, 8, 0.45);
+    color: rgba(224, 224, 240, 0.4);
+    font-size: 1rem;
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      color 0.3s ease,
+      border-color 0.3s ease;
+  }
+
+  .row-delete:hover {
+    color: #ffd9ec;
+    border-color: rgba(255, 121, 198, 0.5);
+  }
+
+  .row-delete:focus-visible {
+    outline: 1px solid rgba(240, 171, 252, 0.7);
+    outline-offset: 2px;
   }
 
   .bar {

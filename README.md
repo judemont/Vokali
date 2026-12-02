@@ -1,110 +1,87 @@
 # Vokali
 
-Paste a **YouTube link** → the audio is downloaded automatically → the **entire track** is analyzed offline → the music plays while a generative artwork paints it in slow, flowing color on a black screen, with **large karaoke lyrics** that are part of the visual system. Made to run on a TV behind a DJ or in a living room.
+A **desktop app** (Electron) that turns a YouTube link into a living artwork: the audio is downloaded on your machine, the **entire track** is analyzed offline, then the music plays while generative visuals paint it in slow, flowing color on a black screen — with **large karaoke lyrics** that are part of the visual system. Made to run full screen on a TV behind a DJ or in a living room.
 
 Because the whole track is known in advance, the visuals are not reactive guesses — they are **exact**: onsets, a kick-locked beat grid and musical sections are computed up front, and playback renders them sample-accurately against the audio clock. The piece moves through several color palettes as the music changes energy (calm intro → melodic verse → peak-time drop each get their own palette).
 
-- **Frontend:** Svelte 5 + TypeScript (strict, zero `any`) + Vite. Raw WebGL (WebGL2, WebGL1 fallback) — one full-screen quad, one fragment shader, everything on the GPU. **Zero runtime dependencies beyond Svelte.**
-- **Backend:** a small **PHP** script (no Composer dependencies) that turns the link into an MP3 streamed straight back using `yt-dlp` + `ffmpeg` — no disk cache, nothing stored.
+- **App shell:** Electron. The main process (`electron/main.ts`, strict TS) owns the window, the downloads and the local library; the renderer is sandboxed (`contextIsolation`, no Node) and talks only through a typed IPC bridge (`window.vokali`, exposed by `electron/preload.ts`, typed in `src/lib/ipc.ts`). **No server, no PHP, no CORS, no account.**
+- **Downloader:** `yt-dlp`, auto-installed on **first launch** into the app's data dir from the official GitHub release (SHA256 verified against the release sums), and **self-heals** — if an extraction fails, the binary is re-downloaded once and the request retried. A system `yt-dlp` can be forced with `VOKALI_YTDLP=/path/to/yt-dlp`.
+- **Library:** every downloaded track stays in `~/.config/Vokali/tracks/` (Linux) and replays instantly from the home screen — no re-download, no network.
+- **Lyrics:** LRCLIB, fetched directly by the app (public API, CORS `*`).
+- **Renderer:** Svelte 5 + TypeScript (strict, no `any`) + Vite. Raw WebGL (WebGL2, WebGL1 fallback) — one full-screen quad, one fragment shader, everything on the GPU. **Zero runtime dependencies beyond Svelte.**
 - **Performance:** analysis of a 3.5-minute track takes ~0.1–1 s once; rendering is one draw call per frame with no per-frame allocation. 60 fps from a laptop to a 4K TV.
 
 ---
 
 ## Requirements
 
-- Node 20+ (only to build/run the frontend)
-- **PHP 8+** (CLI) on the machine running the server
-- Python 3 + `yt-dlp`: `pip install -U yt-dlp`
-- `ffmpeg` (used by yt-dlp for MP3 conversion): `apt install ffmpeg` / `brew install ffmpeg`
+- Node 20+ (to build and run the app in dev)
+- Nothing else: yt-dlp installs itself, no Python, no ffmpeg (the raw audio stream is decoded directly by the app)
 
-## Running
-
-Two processes in dev: the PHP backend and the Vite dev server (which proxies `/api/*` to it).
+## Running (dev)
 
 ```bash
 npm install
-npm run dev:server   # terminal 1 — php -S 127.0.0.1:8787 -t server (direct-file mode, like Apache)
-npm run dev          # terminal 2 — http://localhost:5173
+npm run dev          # Vite + Electron, hot reload of the renderer
 ```
 
-Open http://localhost:5173, paste a YouTube link, press **generate**. Each request downloads the audio fresh (a few seconds) and streams it straight to the browser — nothing is stored on the server.
+Paste a YouTube link, press **generate**. First launch downloads yt-dlp (~15 Mo, with progress); after that, everything is local.
 
-### Production on Apache / nginx (plain PHP files, no router)
-
-The backend is just these files, called directly by the web server:
-
-```
-server/
-├── lib.php            # shared: config, CORS, URL parsing, yt-dlp download (temp spool, no cache),
-│                      #         title cleaning + LRCLIB query helpers
-├── api/track.php      # POST { "url": "…" } → 200 audio/mpeg body + X-Vokali-* headers
-├── api/lyrics.php     # POST { "title", "duration" } → synced lyrics (LRC) via LRCLIB
-└── api/health.php     # GET → { ok, ytdlp }
+```bash
+npm run build        # dist/ (renderer) + dist-electron/ (main, preload)
+npm start            # run the built app
+npm run selftest     # headless check: yt-dlp installed, library readable
+npm run selftest -- --download "https://youtu.be/…"   # + a real download
 ```
 
-**Single vhost (same-origin, zero frontend config):** upload the contents of `server/` into your document root together with the frontend build (`dist/`):
+## Packaging (Linux)
 
-```
-/var/www/vokali/
-├── index.html          # from dist/
-├── assets/             # from dist/
-├── lib.php             # from server/
-└── api/track.php, api/health.php
+```bash
+npm run package      # → release/Vokali-<version>.AppImage  (electron-builder)
 ```
 
-**API subdomain + static frontend elsewhere:** upload `server/` into the docroot of `api.example.com`, then build the frontend with `VITE_API_URL=https://api.example.com npm run build` and host `dist/` on any static host (GitHub Pages, Netlify, Cloudflare Pages…). Without `VITE_API_URL` the build stays same-origin (verified: the default bundle contains no absolute URL).
+Windows/macOS targets are a one-line change in `package.json` (`build.win` / `build.mac`); the main process already picks the right yt-dlp asset per platform (`yt-dlp_linux`, `yt-dlp_linux_aarch64`, `yt-dlp.exe`, `yt-dlp_macos…`).
 
-nginx example for the API subdomain:
+## Data & privacy
 
-```nginx
-server {
-    listen 443 ssl;                       # Let's Encrypt cert here
-    server_name api.example.com;
-    root /var/www/vokali-api;             # contient lib.php, api/
-    location / { try_files $uri =404; }
-    location ~ \.php$ {
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
-        include fastcgi_params;
-        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
-    }
-}
+Everything stays on the user's machine, under the OS app-data dir:
+
+```
+~/.config/Vokali/          (Linux — %APPDATA%\Vokali on Windows, ~/Library/Application Support/Vokali on macOS)
+├── bin/yt-dlp             # auto-installed downloader (+ version.txt)
+├── tracks/                # the library: <videoId>.m4a + <videoId>.json (title, duration, date)
+└── window.json            # remembered window size/position
 ```
 
-Apache needs nothing special beyond mod_php/php-fpm: `.php` files in the docroot just execute. The server also needs **outbound HTTPS** for the lyrics (LRCLIB) — most hosts allow it; if not, `api/lyrics.php` returns a calm error. Set the env vars for the vhost/pool: `ALLOWED_ORIGIN` (the frontend origin — required for cross-origin, `*` for local dev), `YTDLP` if the binary isn't in PATH, `LRCLIB_API` to override the lyrics API base. Nothing is cached on disk; PHP only needs its system temp dir to be writable.
+Optional env vars (main process): `VOKALI_YTDLP` (use a system yt-dlp), `VOKALI_COOKIES` (Netscape cookies file passed to yt-dlp — only if YouTube ever asks for a sign-in on that network; residential IPs are rarely flagged).
 
-> TLS is required if the frontend is HTTPS (browsers block mixed content): Let's Encrypt via nginx/Caddy/Cloudflare Tunnel, or the PaaS's own HTTPS.
-> YouTube extraction occasionally needs a JS runtime — the server passes `--js-runtimes node` to yt-dlp automatically. Age-restricted or private videos fail with a calm error message in the UI.
->
-> **Troubleshooting — shared hosting:** many shared hosts disable PHP process functions (`disable_functions=proc_open,…`). The server detects this and falls back to `popen`/`exec`/`shell_exec` (with a `timeout` guard); if *everything* is disabled, `api/health.php` reports `"blocked (process execution disabled on this host)"` and `api/track.php` returns a calm error instead of a fatal. In that case yt-dlp cannot run on that host — use a VPS, or ask the host to enable `proc_open`. yt-dlp + ffmpeg must also be installed/allowed on the host.
+## If a download fails
 
-## Hosting the backend on an external server
-
-That is exactly the "API subdomain" setup above: any VPS or PaaS with PHP 8+ / php-fpm, ffmpeg and `yt-dlp` (`pip install -U yt-dlp`) works. Copy `server/` to the server, set `ALLOWED_ORIGIN=https://your-frontend.example`, and build the frontend with `VITE_API_URL=https://api.example.com`. CORS preflight (`OPTIONS`) is handled inside each PHP file. No persistent volume needed — nothing is cached.
+The UI shows a calm one-line reason. The usual suspects: private/unavailable video, age-restricted video, live stream, or YouTube's anti-bot check. On the rare anti-bot case, retry first; if it persists, export cookies from a logged-in YouTube session (`yt-dlp --cookies-from-browser chrome --cookies cookies.txt`) and point `VOKALI_COOKIES` at the file.
 
 ## How it works
 
 ```
-server/
-├── lib.php          # PHP, zéro dépendance : config, CORS, validation d'URL,
-│                    # téléchargement yt-dlp (-x mp3 128k), spool temporaire, AUCUN cache
-├── api/track.php    # POST { url } → corps audio/mpeg + en-têtes X-Vokali-*
-└── api/health.php   # GET → statut + version yt-dlp
+electron/
+├── main.ts        # window, IPC, yt-dlp manager (auto-install + SHA256), downloads, library
+└── preload.ts     # contextBridge: window.vokali (typed in src/lib/ipc-types.ts)
 src/
 ├── App.svelte       # phases: input → download → analyze → lyrics → playing (or "no lyrics")
-├── UrlScreen.svelte # the link input + progress / "no lyrics" / error states
+├── UrlScreen.svelte # link input + local library + progress / "no lyrics" / error states
 ├── Lyrics.svelte    # karaoke overlay: huge centered lines, progressive fill
 ├── Transport.svelte # minimal auto-hiding player bar (play/pause, seek, new track, fullscreen)
 └── lib/
     ├── config.ts      # EVERY tunable, commented for non-coders
     ├── analysis.ts    # offline full-track analysis (see below)
-    ├── lyrics.ts      # LRC parsing, chorus detection, LRCLIB fetch
+    ├── lyrics.ts      # LRC parsing, chorus detection, LRCLIB fetch (direct)
+    ├── ipc.ts         # typed bridge to the Electron main (download/read/library)
+    ├── ipc-types.ts   # IPC contract shared by main and renderer
     ├── timeline.ts    # walks the analysis + lyrics against the audio clock, per frame
     ├── player.ts      # Web Audio playback (play/pause/seek/loop), audio-clock position
     ├── engine.ts      # rAF loop + visibility + wake lock
     ├── visual.ts      # raw WebGL renderer: circle pool, seeded spawn positions
     ├── shaders.ts     # the GLSL (heavily commented), pool-size templated
     ├── demo.ts        # festive attract mode behind the home screen
-    ├── api.ts         # API base URL (VITE_API_URL) + endpoints
     ├── wakeLock.ts    # Screen Wake Lock with graceful fallback
     └── color.ts       # hex/RGB/HSL helpers
 ```
@@ -120,11 +97,11 @@ The decoded audio is resampled to mono 22.05 kHz and scanned once with a 1024-po
 
 Everything is deterministic: same track → same picture, every time. Circle spawn positions are seeded by the event index, so replays are identical.
 
-### The lyrics (`lyrics.ts`, `Lyrics.svelte`, `api/lyrics.php`)
+### The lyrics (`lyrics.ts`, `Lyrics.svelte`)
 
 Lyrics are fetched from **LRCLIB** (public API, no key) using the cleaned video title (noise tags like “Official Video”, “4K Remaster” and trailing `feat.` are stripped to get artist + track) and the track duration:
 
-- **Backend** `api/lyrics.php` tries LRCLIB's exact `get` (duration-assisted), then `search` and picks the candidate closest in duration **that has synchronized lyrics** (karaoke needs them). Instrumental entries are ignored.
+- The app tries LRCLIB's exact `get` (duration-assisted), then `search` and picks the candidate closest in duration **that has synchronized lyrics** (karaoke needs them). Instrumental entries are ignored.
 - **If no synced lyrics are found, playback is blocked** and the app asks: “play without lyrics” or “change track”.
 - **Display** — one huge line at the center of the screen, filled progressively as the line plays (karaoke), with the next line previewed small and dimmed. **Chorus lines** (repeated ≥ `lyrics.chorusMinRepeats` times) render larger with a stronger glow and size follows the track's loudness at the line's moment.
 - **One sentence, one direction** — each line is auto-fitted to a single row (the font shrinks until it fits, with a legibility floor), so the karaoke sweep always reads left to right. Normally long lines fall back to two rows, and the fill is still per-word in reading order (row 1 then row 2), never two rows filling at the same time. The overlay advances on `requestAnimationFrame` with a `setInterval` safety net, so throttled frames can't freeze the text while the music plays.
@@ -172,4 +149,4 @@ Open [`src/lib/config.ts`](src/lib/config.ts) — every knob is commented in pla
 
 ## UI
 
-One input, one action. While playing: karaoke lyrics centered as the main subject (viewport-sized lines, progressive fill, chorus emphasis), a minimal bar (play/pause, seek, new track, fullscreen) that fades out after 3 idle seconds — move the pointer to bring it back. `Space` toggles play/pause. The screen never sleeps while playing (Wake Lock API, graceful fallback). When the track reaches its end the picture fades to black (`playback.endFadeSeconds`) and the home screen comes back for the next link — set `playback.loop: true` if you would rather have wall art that never stops.
+The app opens **directly in full screen**. One input, one action, plus the local library under it (recent tracks, click to replay instantly, × to remove). While playing: karaoke lyrics centered as the main subject (viewport-sized lines, progressive fill, chorus emphasis), a minimal bar (play/pause, seek, new track, fullscreen) that fades out after 3 idle seconds — move the pointer to bring it back. `Space` toggles play/pause, `Escape` stops the track and goes straight back to the home screen (the player bar also shows a visible “new track” button on mouse move). The screen never sleeps while playing (Wake Lock API, graceful fallback). When the track reaches its end the picture fades to black (`playback.endFadeSeconds`) and the home screen comes back for the next link — set `playback.loop: true` if you would rather have wall art that never stops.

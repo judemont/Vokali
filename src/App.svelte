@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { apiFetch, TRACK_ENDPOINT } from './lib/api';
+  import { deleteTrack, downloadTrack, listLibrary, onDownloadProgress, onFocusInput, readTrack } from './lib/ipc';
+  import type { TrackMeta } from './lib/ipc-types';
   import { CONFIG } from './lib/config';
   import { analyzeTrack, sampleCurve, type TrackAnalysis } from './lib/analysis';
   import { DemoAttract } from './lib/demo';
@@ -29,6 +30,10 @@
   let activeMotion = $state<LineMotion[]>([]);
   /** Fondu de fin de piste : le noir monte, puis l'accueil revient. */
   let ending = $state(false);
+  /** Bibliothèque locale (morceaux déjà téléchargés, plus récents d'abord). */
+  let library = $state<TrackMeta[]>([]);
+  /** Vitesse affichée pendant le téléchargement (« 2.41MiB/s »). */
+  let speed = $state('');
 
   /** Non-reactive handles, only touched from event handlers / timers. */
   let canvas: HTMLCanvasElement | undefined;
@@ -98,6 +103,7 @@
     player.play();
     playing = true;
     phase = 'playing';
+    document.title = `${title} — Vokali`;
     scheduleHide();
     posTimer = setInterval(() => {
       if (player) {
@@ -111,34 +117,48 @@
     if (!canvas) return;
     teardown();
     phase = 'downloading';
-    status = 'fetching audio';
+    status = 'preparing the downloader';
     progress = null;
-    try {
-      // 1. Une seule requête : le serveur télécharge et renvoie le MP3 directement
-      //    (métadonnées en en-têtes X-Vokali-*, aucune mise en cache disque).
-      const res = await apiFetch(TRACK_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url })
-      });
-      if (!res.ok) {
-        const body: unknown = await res.json().catch(() => null);
-        throw new Error(readableError(body, `the server refused the link (${res.status})`));
+    speed = '';
+    // Progression poussée par le main : install yt-dlp, puis audio.
+    const stopProgress = onDownloadProgress((p) => {
+      if (p.stage === 'ytdlp') {
+        status = 'installing the downloader (first launch)';
+      } else {
+        status = 'downloading audio';
       }
-      title = decodeURIComponent(res.headers.get('X-Vokali-Title') ?? 'Untitled');
-      duration = Number(res.headers.get('X-Vokali-Duration') ?? 0) || 0;
-      phase = 'decoding';
-      status = 'decoding audio';
-      const AudioCtor = window.AudioContext;
-      if (!AudioCtor) throw new Error('Web Audio is not supported in this browser');
-      audioCtx = new AudioCtor();
-      const bytes = await res.arrayBuffer();
-      const buffer = await audioCtx.decodeAudioData(bytes);
-      duration = buffer.duration;
+      progress = p.percent;
+      speed = p.speed ?? '';
+    });
+    try {
+      const meta = await downloadTrack(url);
+      stopProgress();
+      void refreshLibrary();
+      await prepareTrack(meta);
+    } catch (err) {
+      stopProgress();
+      teardown();
+      errorMsg = err instanceof Error ? err.message : 'something went wrong';
+      phase = 'error';
+      startDemo(); // the error screen keeps the festive backdrop too
+    }
+  }
 
-      // 2. Analyse complète de la piste (hors ligne).
+  /** Re-joue un morceau de la bibliothèque locale : pas de re-téléchargement. */
+  async function playFromLibrary(id: string): Promise<void> {
+    if (!canvas) return;
+    teardown();
+    phase = 'decoding';
+    status = 'reading from your library';
+    progress = null;
+    speed = '';
+    try {
+      const bytes = await readTrack(id);
+      const meta = library.find((t) => t.id === id);
+      title = meta?.title ?? 'Untitled';
       phase = 'analyzing';
       status = 'listening through the whole track';
+      const buffer = await decodeBytes(bytes);
       const pcm = await resampleToMono(buffer, CONFIG.analysis.targetSampleRate);
       const analysis: TrackAnalysis = await analyzeTrack(
         pcm,
@@ -146,28 +166,87 @@
         CONFIG.analysis,
         (p) => (progress = p)
       );
-
-      // 3. Paroles (LRCLIB) — la piste est gardée de côté pendant ce temps.
-      phase = 'lyrics';
-      status = 'fetching lyrics';
-      progress = null;
-      const lyricsResult = await fetchLyrics(title, duration, CONFIG.lyrics);
-      pendingBuffer = buffer;
-      pendingAnalysis = analysis;
-
-      if (lyricsResult.found && lyricsResult.lyrics) {
-        beginPlayback(lyricsResult.lyrics);
-      } else {
-        // Pas de paroles : on bloque et on demande (choix produit).
-        errorMsg = lyricsResult.reason ?? 'no lyrics found for this track';
-        phase = 'missing';
-        startDemo();
-      }
+      await fetchLyricsFor(buffer, analysis);
     } catch (err) {
       teardown();
-      errorMsg = err instanceof Error ? err.message : 'something went wrong';
+      errorMsg = err instanceof Error ? err.message : 'this track could not be read';
       phase = 'error';
-      startDemo(); // the error screen keeps the festive backdrop too
+      startDemo();
+    }
+  }
+
+  /** Supprime un morceau de la bibliothèque (audio + méta). */
+  async function removeFromLibrary(id: string): Promise<void> {
+    library = await deleteTrack(id);
+  }
+
+  async function refreshLibrary(): Promise<void> {
+    library = await listLibrary();
+  }
+
+  /**
+   * Suite du pipeline une fois la piste (télé)chargée : décodage, analyse
+   * complète hors ligne, paroles, puis lecture.
+   */
+  async function prepareTrack(meta: TrackMeta): Promise<void> {
+    title = meta.title;
+    phase = 'decoding';
+    status = 'decoding audio';
+    const AudioCtor = window.AudioContext;
+    if (!AudioCtor) throw new Error('Web Audio is not supported in this browser');
+    audioCtx = new AudioCtor();
+    const bytes = await readTrack(meta.id);
+    const buffer = await decodeBytes(bytes);
+    duration = buffer.duration;
+
+    // Analyse complète de la piste (hors ligne).
+    phase = 'analyzing';
+    status = 'listening through the whole track';
+    const pcm = await resampleToMono(buffer, CONFIG.analysis.targetSampleRate);
+    const analysis: TrackAnalysis = await analyzeTrack(
+      pcm,
+      CONFIG.analysis.targetSampleRate,
+      CONFIG.analysis,
+      (p) => (progress = p)
+    );
+
+    await fetchLyricsFor(buffer, analysis);
+  }
+
+  /** Décodage audio avec un message d'erreur qui garde son sens. */
+  async function decodeBytes(bytes: Uint8Array): Promise<AudioBuffer> {
+    if (!audioCtx) {
+      const AudioCtor = window.AudioContext;
+      if (!AudioCtor) throw new Error('Web Audio is not supported in this browser');
+      audioCtx = new AudioCtor();
+    }
+    // Copie exacte : le buffer reçu vient d'un Buffer Node (parfois partagé),
+    // decodeAudioData veut un ArrayBuffer pile à la taille du fichier.
+    const exact = new Uint8Array(bytes.length);
+    exact.set(bytes);
+    try {
+      return await audioCtx.decodeAudioData(exact.buffer);
+    } catch {
+      throw new Error('the downloaded audio could not be decoded — update the app and retry');
+    }
+  }
+
+  /** Paroles (LRCLIB) — la piste est gardée de côté pendant ce temps. */
+  async function fetchLyricsFor(buffer: AudioBuffer, analysis: TrackAnalysis): Promise<void> {
+    phase = 'lyrics';
+    status = 'fetching lyrics';
+    progress = null;
+    const lyricsResult = await fetchLyrics(title, buffer.duration, CONFIG.lyrics);
+    pendingBuffer = buffer;
+    pendingAnalysis = analysis;
+
+    if (lyricsResult.found && lyricsResult.lyrics) {
+      beginPlayback(lyricsResult.lyrics);
+    } else {
+      // Pas de paroles : on bloque et on demande (choix produit).
+      errorMsg = lyricsResult.reason ?? 'no lyrics found for this track';
+      phase = 'missing';
+      startDemo();
     }
   }
 
@@ -184,26 +263,6 @@
     src.start();
     const rendered = await offline.startRendering();
     return rendered.getChannelData(0);
-  }
-
-  function readableError(body: unknown, fallback: string): string {
-    if (typeof body === 'object' && body !== null && 'error' in body) {
-      const detail = (body as { error?: unknown }).error;
-      if (typeof detail === 'string' && detail) return prettify(detail);
-    }
-    return fallback;
-  }
-
-  /** Turn terse yt-dlp failures into one calm sentence. */
-  function prettify(detail: string): string {
-    const d = detail.toLowerCase();
-    if (d.includes('not installed')) return 'the downloader is not installed on the server — see the README';
-    if (d.includes('private') || d.includes('unavailable') || d.includes('removed')) {
-      return 'this video is private or unavailable — try another link';
-    }
-    if (d.includes('age')) return 'this video is age-restricted and cannot be fetched — try another link';
-    if (d.includes('valid youtube')) return 'that does not look like a YouTube link';
-    return `the download failed — ${detail.slice(0, 120)}`;
   }
 
   // ── transport ─────────────────────────────────────────────────────────────
@@ -228,6 +287,7 @@
     playing = false;
     position = 0;
     phase = 'input';
+    document.title = 'Vokali';
     startDemo();
   }
 
@@ -313,10 +373,25 @@
 
   onMount(() => {
     startDemo();
+    // Bibliothèque locale : elle remplit l'accueil (re-écoute instantanée).
+    void refreshLibrary();
+    // Ctrl+N depuis le menu de l'app : ramener l'écran d'accueil.
+    const stopFocus = onFocusInput(() => {
+      if (phase === 'playing' || phase === 'missing' || phase === 'error') newTrack();
+    });
     const onPointerMove = (): void => {
       if (phase === 'playing') pokeUI();
     };
     const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        // Échap = arrêt immédiat et retour à l'accueil (pour changer de morceau).
+        // Valable pendant la lecture, sur l'écran « sans paroles » et en erreur.
+        if (phase === 'playing' || phase === 'missing' || phase === 'error') {
+          e.preventDefault();
+          newTrack();
+        }
+        return;
+      }
       if (phase === 'playing' && !ending && e.code === 'Space') {
         e.preventDefault();
         togglePlay();
@@ -325,6 +400,7 @@
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('keydown', onKey);
     return () => {
+      stopFocus();
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('keydown', onKey);
       teardown();
@@ -345,8 +421,12 @@
           : 'input'}
     {status}
     {progress}
+    {speed}
+    {library}
     error={errorMsg}
     onSubmit={submit}
+    onPlayTrack={(id: string) => void playFromLibrary(id)}
+    onDeleteTrack={(id: string) => void removeFromLibrary(id)}
     onRetry={() => {
       if (phase === 'missing') changeTrack();
       else phase = 'input';

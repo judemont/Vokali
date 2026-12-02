@@ -70,7 +70,7 @@
   /** Mot courant de la ligne (mode slam). */
   let slamWord = 0;
   let wordCursor = 0;
-  let enterTimer = 0;
+  let enterTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** Dernières valeurs écrites par mot : on évite les écritures inutiles. */
   const lastVis = new Float32Array(64).fill(-1);

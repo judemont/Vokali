@@ -9,7 +9,6 @@
  * (LRC ne synchronise que par ligne).
  */
 
-import { apiFetch } from './api';
 import type { LyricsConfig } from './config';
 
 export interface LyricLine {
@@ -102,45 +101,143 @@ export function detectChorus(lines: LyricLine[], cfg: LyricsConfig): void {
   }
 }
 
-/** POST au backend → paroles parsées + refrains détectés. */
+/* ── LRCLIB (API publique, CORS ouvert) ─────────────────────────────────────── */
+
+/** Base de l'API LRCLIB — publique, sans clé, CORS `*` (fetch direct OK). */
+const LRCLIB_API = 'https://lrclib.net/api';
+
+interface LrcTrack {
+  trackName: string;
+  artistName: string;
+  duration: number | null;
+  syncedLyrics: string | null;
+}
+
+/** Bruit classique des titres YouTube, à retirer avant de chercher. */
+const TITLE_NOISE = /\s*[([]\s*(?:official\s+)?(?:music\s+)?(?:video|audio|lyrics?|visualizer|mv|hq|hd|4k)\b[^)[]*?[)\]]/gi;
+
+/**
+ * Nettoie un titre YouTube et le sépare en { artist, track } :
+ *   « Alan Walker - Faded (Official Video) » → artist « Alan Walker », track « Faded »
+ * Un titre sans « - » est traité comme un nom de piste seul.
+ */
+export function splitTitle(raw: string): { artist: string; track: string } {
+  let title = raw.replace(TITLE_NOISE, ' ').replace(/\s+/g, ' ').trim();
+  const dash = title.indexOf(' - ');
+  if (dash > 0) {
+    const artist = title.slice(0, dash).trim();
+    const track = title.slice(dash + 3).trim();
+    if (track !== '') return { artist, track };
+  }
+  return { artist: '', track: title };
+}
+
+/** Écart de durée toléré entre la piste et l'entrée LRCLIB (secondes). */
+const DURATION_TOLERANCE_S = 12;
+
+/** GET JSON sur LRCLIB avec un User-Agent propre, ou null si indisponible. */
+async function lrclibFetch(path: string): Promise<unknown | null> {
+  try {
+    const res = await fetch(LRCLIB_API + path, {
+      headers: {
+        // LRCLIB demande un User-Agent descriptif (état de l'API public).
+        'User-Agent': 'Vokali/3.0 (desktop music visualizer; https://github.com/jdm/vokali)'
+      }
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/** /get : une entrée, ou null. */
+async function lrclibGet(path: string): Promise<LrcTrack | null> {
+  const data = await lrclibFetch(path);
+  return isLrcTrack(data) ? data : null;
+}
+
+/** /search : une liste, éventuellement vide. */
+async function lrclibSearch(path: string): Promise<LrcTrack[]> {
+  const data = await lrclibFetch(path);
+  return Array.isArray(data) ? data.filter(isLrcTrack) : [];
+}
+
+function isLrcTrack(value: unknown): value is LrcTrack {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.trackName === 'string' && typeof v.artistName === 'string';
+}
+
+/** Meilleure entrée synchronisée d'une liste, la plus proche en durée. */
+function pickByDuration(list: LrcTrack[], duration: number): LrcTrack | null {
+  let best: LrcTrack | null = null;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (const entry of list) {
+    if (typeof entry.syncedLyrics !== 'string' || entry.syncedLyrics.trim() === '') continue;
+    if (entry.duration === null) continue;
+    const delta = Math.abs(entry.duration - duration);
+    if (delta <= DURATION_TOLERANCE_S && delta < bestDelta) {
+      best = entry;
+      bestDelta = delta;
+    }
+  }
+  return best;
+}
+
+/** Champs de requête encodés, en ignorant les valeurs vides. */
+function query(params: Record<string, string>): string {
+  return Object.entries(params)
+    .filter(([, v]) => v !== '')
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+    .join('&');
+}
+
+/**
+ * Cherche les paroles synchronisées sur LRCLIB :
+ *   1. correspondance exacte (/get) assistée par la durée — le plus fiable ;
+ *   2. sinon recherche libre (/search) et entrée synchronisée la plus proche
+ *      en durée, pour absorber les écarts de version (radio edit, live…).
+ */
 export async function fetchLyrics(
   title: string,
   duration: number,
   cfg: LyricsConfig
 ): Promise<LyricsFetchResult> {
-  let res: Response;
-  try {
-    res = await apiFetch('/api/lyrics.php', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, duration: Math.round(duration) })
-    });
-  } catch {
-    return { found: false, reason: 'the lyrics service could not be reached' };
+  const { artist, track } = splitTitle(title);
+  if (track === '') {
+    return { found: false, reason: 'no lyrics found for this track' };
   }
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    return { found: false, reason: 'the lyrics service answered unexpectedly' };
+
+  // 1. Correspondance exacte.
+  const exact = await lrclibGet(
+    `/get?${query({
+      track_name: track,
+      artist_name: artist,
+      duration: Math.round(duration).toString()
+    })}`
+  );
+  // 2. Recherche libre, filtrée par durée (une correspondance exacte sans
+  //    paroles synchronisées ne bloque pas la recherche : une autre entrée
+  //    de la même piste peut exister en version synchronisée).
+  const found =
+    (exact !== null && typeof exact.syncedLyrics === 'string' ? exact : null)
+      ?? (await searchBest(track, artist, duration));
+  if (found === null || typeof found.syncedLyrics !== 'string') {
+    return { found: false, reason: 'no synchronized lyrics found for this track' };
   }
-  const data = body as { found?: unknown; synced?: unknown; reason?: unknown; error?: unknown };
-  if (!res.ok || data.found !== true) {
-    const reason =
-      typeof data.reason === 'string'
-        ? data.reason
-        : typeof data.error === 'string'
-          ? data.error
-          : 'no lyrics found for this track';
-    return { found: false, reason };
-  }
-  if (typeof data.synced !== 'string') {
-    return { found: false, reason: 'the lyrics found are not synchronized' };
-  }
-  const lines = parseLrc(data.synced, duration);
+  const lines = parseLrc(found.syncedLyrics, duration);
   if (lines.length === 0) {
     return { found: false, reason: 'the lyrics found are not synchronized' };
   }
   detectChorus(lines, cfg);
   return { found: true, lyrics: { lines } };
 }
+
+/** Recherche LRCLIB large, garde la meilleure entrée synchronisée. */
+async function searchBest(track: string, artist: string, duration: number): Promise<LrcTrack | null> {
+  const res = await lrclibSearch(`/search?${query({ q: artist !== '' ? `${artist} ${track}` : track })}`);
+  if (res === null || !Array.isArray(res)) return null;
+  return pickByDuration(res, duration);
+}
+

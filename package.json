@@ -1,22 +1,46 @@
 {
   "name": "vokali",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "An ambient music visualizer: paste a YouTube link, the audio is downloaded and analyzed in full, and the piece paints the music in flowing color.",
+  "description": "Vokali — paste a YouTube link; the track is downloaded, analyzed in full, and painted as slow, flowing color with karaoke lyrics. Desktop app (Electron), no server.",
   "type": "module",
+  "main": "dist-electron/main.cjs",
   "scripts": {
-    "dev": "vite",
-    "dev:server": "php -S 127.0.0.1:${PORT:-8787} -t server",
-    "server": "php -S 127.0.0.1:${PORT:-8787} -t server",
-    "build": "vite build",
-    "preview": "vite preview",
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build && node scripts/build-electron.mjs",
+    "start": "electron .",
+    "selftest": "electron . --selftest",
+    "package": "npm run build && electron-builder --linux AppImage",
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@types/node": "^26.6.11",
+    "electron": "^33.3.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
     "svelte": "^5.19.0",
     "svelte-check": "^4.1.4",
     "typescript": "^5.7.3",
     "vite": "^6.0.11"
+  },
+  "build": {
+    "appId": "coffee.jdm.vokali",
+    "productName": "Vokali",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "build/icon.png"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "build/icon.png",
+      "category": "AudioVideo"
+    }
   }
 }
