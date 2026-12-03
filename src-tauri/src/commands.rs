@@ -95,6 +95,45 @@ pub fn self_update_supported() -> bool {
     cfg!(not(target_os = "linux")) || std::env::var_os("APPIMAGE").is_some()
 }
 
+/// Start a video export: FFmpeg spawns, returns the future file's path.
+///
+/// The renderer then streams JPEG frames through [`export_frame`] and ends
+/// with [`export_finish`]. One export at a time.
+#[tauri::command]
+pub async fn export_begin(
+    app: AppHandle,
+    request: crate::export::ExportRequest,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::export::begin(&app, request))
+        .await
+        .map_err(|e| format!("export task failed: {e}"))?
+}
+
+/// One JPEG frame into the running export (raw bytes — no JSON encoding).
+///
+/// Deliberately synchronous-cheap: the bytes go onto a channel, the blocking
+/// write to FFmpeg's stdin happens on the writer thread.
+#[tauri::command]
+pub fn export_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    crate::export::push_frame(request.body())
+}
+
+/// Ends the video: closes FFmpeg's stdin, waits for the MP4 to finalize.
+#[tauri::command]
+pub async fn export_finish() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(crate::export::finish)
+        .await
+        .map_err(|e| format!("export task failed: {e}"))?
+}
+
+/// Aborts the running export (cancel button, app closing).
+#[tauri::command]
+pub async fn export_cancel() {
+    tauri::async_runtime::spawn_blocking(crate::export::cancel)
+        .await
+        .ok();
+}
+
 /// LRCLIB request on the backend (the WebView makes no cross-origin call).
 #[tauri::command]
 pub async fn lyrics_request(path: String) -> Result<crate::lrclib::HttpReply, String> {

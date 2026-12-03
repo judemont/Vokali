@@ -6,6 +6,7 @@
 
 mod awake;
 mod commands;
+mod export;
 mod library;
 mod lrclib;
 mod paths;
@@ -48,6 +49,10 @@ pub fn run() {
             commands::self_update_supported,
             commands::quit,
             commands::open_devtools,
+            commands::export_begin,
+            commands::export_frame,
+            commands::export_finish,
+            commands::export_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Vokali");
@@ -57,6 +62,8 @@ pub fn run() {
         // awake after the window is gone.
         if let RunEvent::Exit = event {
             awake::set(false);
+            // A running export dies with the app, never a stray FFmpeg.
+            export::cancel();
         }
     });
 }
