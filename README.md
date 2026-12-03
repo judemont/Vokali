@@ -62,10 +62,6 @@ npm run dev        # run the app in development
 npm run package    # build the installers (AppImage, .deb, NSIS)
 ```
 
-## Contributing
-
-Pull requests are welcome. CI runs the lint, type checks and tests on every one of them, and commit messages follow Conventional Commits — a local hook already checks yours, so you will know before CI does.
-
 ## License
 
 Vokali is free software under the [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.en.html) license.
