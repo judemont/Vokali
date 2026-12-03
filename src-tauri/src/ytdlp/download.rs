@@ -61,12 +61,20 @@ fn parse_progress_line(line: &str) -> Option<(f64, Option<String>)> {
     Some((percent / 100.0, speed))
 }
 
-/// An optional, non-empty string field of yt-dlp metadata.
+/// Values yt-dlp writes when a field is absent ("NA", "N/A"…): not information.
+fn is_placeholder(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "" | "na" | "n/a" | "none" | "null" | "unknown" | "-"
+    )
+}
+
+/// An optional, non-empty, non-placeholder string field of yt-dlp metadata.
 fn text_field(info: &serde_json::Value, key: &str) -> Option<String> {
     info.get(key)
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !is_placeholder(s))
         .map(str::to_string)
 }
 
@@ -319,5 +327,13 @@ mod tests {
         assert_eq!(text_field(&blank, "artist"), None);
         assert_eq!(text_field(&blank, "album"), None);
         assert_eq!(text_field(&blank, "missing"), None);
+
+        // yt-dlp writes "NA" when it has no artist: that is an absence, not a name.
+        let na = serde_json::json!({ "title": "CAN'T STOP THE FEELING!", "artist": "NA" });
+        assert_eq!(text_field(&na, "artist"), None);
+        assert_eq!(
+            text_field(&na, "title").as_deref(),
+            Some("CAN'T STOP THE FEELING!")
+        );
     }
 }

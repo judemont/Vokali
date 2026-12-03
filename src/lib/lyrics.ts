@@ -288,7 +288,11 @@ const TITLE_NOISE = /\s*[([]\s*(?:official\s+)?(?:music\s+)?(?:video|audio|lyric
  * A title without " - " is treated as a track name alone.
  */
 export function splitTitle(raw: string): { artist: string; track: string } {
-  const title = raw.replace(TITLE_NOISE, ' ').replace(/\s+/g, ' ').trim();
+  const title = raw
+    .replace(TITLE_NOISE, ' ')
+    .replace(/\s*\(from\b[^)[]*\)/gi, ' ') // "(from DreamWorks Animation's TROLLS)"
+    .replace(/\s+/g, ' ')
+    .trim();
   const dash = title.indexOf(' - ');
   if (dash > 0) {
     const artist = title.slice(0, dash).trim();
@@ -428,7 +432,13 @@ function pickBest(list: LrcTrack[], duration: number, want: LyricsWant): LrcTrac
     if (typeof entry.syncedLyrics !== 'string' || entry.syncedLyrics.trim() === '') {continue;}
     if (entry.duration === null) {continue;}
     const delta = Math.abs(entry.duration - duration);
-    if (delta > DURATION_TOLERANCE_S) {continue;}
+    // A word-synced entry is worth a version gap: the single is often shorter
+    // than the official video (extra intro/outro) and its word timings still
+    // line up from 0:00. Line-only entries stay on the strict tolerance.
+    const tolerance = hasWordSync(entry)
+      ? Math.max(DURATION_TOLERANCE_S, duration * 0.25)
+      : DURATION_TOLERANCE_S;
+    if (delta > tolerance) {continue;}
     // Lyrics that stop at 3 s into a 3-minute track are a joke entry
     // ("*Rickrolling*"), not a synchronization: require real coverage.
     const coverage = lrcEnd(entry.syncedLyrics) / Math.max(1, duration);
@@ -457,10 +467,15 @@ function pickBest(list: LrcTrack[], duration: number, want: LyricsWant): LrcTrac
   return best;
 }
 
-/** First defined, non-empty value of the list. */
+/** Values that mean "absent" — yt-dlp writes "NA" when it has no artist. */
+const PLACEHOLDER = new Set(['', 'na', 'n/a', 'none', 'null', 'unknown', '-']);
+
+/** First value that is neither undefined nor a placeholder. */
 function firstNonEmpty(...values: (string | undefined)[]): string {
   for (const v of values) {
-    if (v !== undefined && v.trim() !== '') {return v.trim();}
+    if (v === undefined) {continue;}
+    const trimmed = v.trim();
+    if (!PLACEHOLDER.has(trimmed.toLowerCase())) {return trimmed;}
   }
   return '';
 }
