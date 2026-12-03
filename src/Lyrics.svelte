@@ -22,13 +22,16 @@
    *  2. "The lyrics freeze." Tracking handled by requestAnimationFrame AND
    *     by a fallback interval: a throttled tab no longer freezes the text.
    *
-   * The component computes nothing musical: it reads the audio clock, the cues
-   * prepared by `motion.ts` and two envelopes (energy, bass) and writes two
-   * CSS variables per word. No allocation per frame.
+   * The component computes nothing musical anymore: `lib/lyricsView.ts` owns
+   * the word math (and the video exporter reuses it, so an exported video
+   * shows exactly what the screen shows). Here we only apply: DOM text,
+   * measurement (fit), entrance animation, two CSS variables per word.
+   * No allocation per frame.
    */
   import type { LyricsMotionConfig } from './lib/config';
   import type { LyricLine } from './lib/lyrics';
-  import type { LineMotion, LyricMode, WordCue } from './lib/motion';
+  import type { LineMotion, LyricMode } from './lib/motion';
+  import { LyricsView } from './lib/lyricsView';
 
   interface Props {
     lines: LyricLine[];
@@ -43,7 +46,9 @@
 
   const { lines, motion, config: cfg, getTime, getEnergy, getBass }: Props = $props();
 
-  let idx = $state(-1);
+  /** The shared karaoke state (also drives the video exporter), built lazily. */
+  let view: LyricsView | undefined;
+
   let mode = $state<LyricMode>('flow');
   /** The current line split into words. */
   let words = $state<string[]>([]);
@@ -62,14 +67,11 @@
   let measureEl: HTMLParagraphElement | undefined = $state();
   /** Bumped on resize to redo the width measurement. */
   let viewport = $state(0);
-  /** Staging of the current line (synthesized if missing). */
-  let lineMotion = $state<LineMotion>({ mode: 'flow', cues: [] });
 
   let raf = 0;
-  let cursor = 0;
-  /** Current word of the line (slam mode). */
-  let slamWord = 0;
-  let wordCursor = 0;
+  /** Non-reactive trackers: which line/version the DOM already shows. */
+  let domLine = -2;
+  let domVersion = -1;
   let enterTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** Last values written per word: we avoid pointless writes. */
@@ -78,24 +80,14 @@
   const lastFl = new Float32Array(64).fill(-1);
   const lastTx = new Float32Array(64).fill(-1);
   const lastTy = new Float32Array(64).fill(-1);
-  /** Words that go into flash, and their own offset (deterministic). */
-  const wordFlash = new Uint8Array(64);
-  const wordJX = new Float32Array(64);
-  const wordJY = new Float32Array(64);
 
   const pop = $derived(
     mode === 'slam' ? cfg.slam.pop : mode === 'punch' ? cfg.punch.pop : cfg.flow.pop
   );
-  const ghost = $derived(mode === 'punch' ? cfg.punch.ghost : cfg.flow.ghost);
   /** Burst amplitude: full in slam, discreet on a whole line (punch). */
   const flashScale = $derived(
     mode === 'slam' ? cfg.flash.scale : mode === 'punch' ? cfg.flash.scale * 0.4 : 0
   );
-  const decay = $derived(mode === 'punch' ? cfg.punch.decay : cfg.flow.decay);
-
-  function clamp01(v: number): number {
-    return v < 0 ? 0 : v > 1 ? 1 : v;
-  }
 
   /**
    * The space between two words. It has to travel through an expression: Svelte
@@ -103,122 +95,12 @@
    */
   const WORD_SEPARATOR = ' ';
 
-  /** Index of the line displayed at time t (-1 during an instrumental silence). */
-  function findLine(t: number): number {
-    if (cursor > 0 && t < lines[cursor - 1].time) {cursor = 0;} // backward seek
-    while (cursor < lines.length && lines[cursor].time <= t) {cursor++;}
-    const i = cursor - 1;
-    if (i < 0) {return -1;}
-    return t <= lines[i].end ? i : -1;
-  }
-
   function resetWordCache(): void {
     lastVis.fill(-1);
     lastHit.fill(-1);
     lastFl.fill(-1);
     lastTx.fill(-1);
     lastTy.fill(-1);
-  }
-
-  /** Deterministic hash 0..1: same word = same flash position, on every play. */
-  function hash2(a: number, b: number): number {
-    let h = (a * 374761393 + b * 668265263) | 0;
-    h = (h ^ (h >>> 13)) * 1274126177;
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-  }
-
-  /**
-   * Decides which words of the line go into flash: the strong hits and one
-   * word out of N (to keep a rhythm even in the calm passages).
-   */
-  function prepareWords(): void {
-    const m = lineMotion;
-    const n = Math.min(words.length, 64);
-    for (let k = 0; k < n; k++) {
-      const cue = m.cues.at(k);
-      const strong = cue !== undefined && cue.strength >= cfg.flash.minStrength;
-      const everyN = cfg.flash.everyN > 0 && k > 0 && k % cfg.flash.everyN === 0;
-      wordFlash[k] = strong || everyN ? 1 : 0;
-      wordJX[k] = hash2(idx * 31 + 7, k * 17 + 3) * 2 - 1;
-      wordJY[k] = hash2(idx * 13 + 11, k * 29 + 5) * 2 - 1;
-    }
-  }
-
-  /**
-   * Flash intensity of a word: full during `holdSeconds` (the word drops
-   * and stays at its maximum for a moment), then decays over `decay` seconds.
-   */
-  function flashAmount(k: number, age: number): number {
-    if (wordFlash[k] === 0) {return 0;}
-    const hold = Math.max(0, cfg.flash.holdSeconds);
-    if (age < hold) {return 1;}
-    return Math.exp(-(age - hold) / Math.max(0.04, cfg.flash.decay));
-  }
-
-  /**
-   * Offset of a flash word, in vh: burst that decays, plus the rest
-   * position `rest` (0 = center, 1 = stays at full `offset`).
-   */
-  function wordOffset(k: number, fl: number, rest: number): [number, number] {
-    const gain = (rest + (1 - rest) * fl) * cfg.flash.offset;
-    return [gain * wordJX[k] * cfg.flash.offsetX, gain * wordJY[k]];
-  }
-
-  /** Recomputes what is rendered (whole line, or one word in slam mode). */
-  function applySlots(): void {
-    if (mode !== 'slam') {
-      slots = words;
-      subText = lines[idx + 1]?.text ?? '';
-      return;
-    }
-    const word = words.at(slamWord);
-    slots = word === undefined ? [] : [word];
-    // In slam, the small line announces the rest of the sentence (then the next one).
-    const rest = words.slice(slamWord + 1).join(' ');
-    subText = rest !== '' ? rest : (lines[idx + 1]?.text ?? '');
-  }
-
-  /**
-   * Fallback: even distribution of the words over the line (classic karaoke).
-   * Used when the staging is missing (lyrics without analysis, exotic track):
-   * the lyrics stay readable and synchronized, never frozen.
-   */
-  function evenMotion(line: LyricLine, count: number): LineMotion {
-    const span = Math.max(0.3, line.end - line.time);
-    const n = Math.max(1, count);
-    const cues: WordCue[] = [];
-    for (let k = 0; k < n; k++) {cues.push({ time: line.time + (span * k) / n, strength: 0.5 });}
-    return { mode: 'flow', cues };
-  }
-
-  function showLine(i: number): void {
-    idx = i;
-    resetWordCache();
-    if (i < 0) {
-      words = [];
-      slots = [];
-      subText = '';
-      chorus = false;
-      return;
-    }
-    const line = lines[i];
-    words = line.text.split(/\s+/).filter((w) => w !== '');
-    lineMotion = motion[i] ?? evenMotion(line, words.length);
-    mode = lineMotion.mode;
-    chorus = line.chorus;
-    // Line size: musical energy at its instant + chorus bonus.
-    const energy = getEnergy(line.time);
-    boost = 1 + 0.22 * energy + (line.chorus ? 0.12 : 0);
-    slamWord = 0;
-    wordCursor = 0;
-    applySlots();
-    prepareWords();
-    // Re-arms the CSS entrance (animation replayed on every line).
-    enter = false;
-    clearTimeout(enterTimer);
-    enterTimer = setTimeout(() => {
-      enter = true;
-    }, 16);
   }
 
   /** Writes one CSS variable per word, only if it really moved. */
@@ -235,68 +117,6 @@
     (el as HTMLElement).style.setProperty(name, v.toFixed(2));
   }
 
-  /** flow / punch: the whole line lights up word by word. */
-  function fillFrame(t: number, lineEnd: number, m: LineMotion, bass: number): void {
-    const p = pEl;
-    if (!p) {return;}
-    const els = p.children;
-    const n = Math.min(els.length, m.cues.length);
-    for (let k = 0; k < n; k++) {
-      const cue = m.cues[k];
-      const nextT = m.cues[k + 1]?.time ?? lineEnd;
-      const span = Math.max(0.12, nextT - cue.time);
-      const painted = clamp01((t - cue.time) / span);
-      const lit = t >= cue.time;
-      // An unsung word stays a readable shadow; sung, it rises fast.
-      const vis = lit ? ghost + (1 - ghost) * (0.45 + 0.55 * painted) : ghost;
-      // The pop: impulse that decays, sized by the hit + the bass.
-      const hit = lit
-        ? Math.exp(-(t - cue.time) / Math.max(0.05, decay)) *
-          (0.45 + 0.55 * cue.strength) *
-          (0.6 + 0.4 * bass)
-        : 0;
-      setVar(els[k], '--vis', vis, lastVis, k);
-      setVar(els[k], '--hit', hit, lastHit, k);
-      // Flash: size burst + halo, and an offset that decays back to center.
-      const fl = lit ? flashAmount(k, t - cue.time) : 0;
-      setVar(els[k], '--fl', fl, lastFl, k);
-      if (cfg.flash.offsetInPunch) {
-        const [tx, ty] = wordOffset(k, fl, 0);
-        setVar(els[k], '--tx', tx, lastTx, k);
-        setVar(els[k], '--ty', ty, lastTy, k);
-      }
-    }
-  }
-
-  /** slam: a single word on screen, it drops on the bass then decays. */
-  function slamFrame(t: number, m: LineMotion, bass: number): void {
-    const cues = m.cues;
-    if (cues.length === 0) {return;}
-    if (wordCursor > 0 && t < cues[wordCursor - 1].time) {wordCursor = 0;} // backward seek
-    while (wordCursor < cues.length && cues[wordCursor].time <= t) {wordCursor++;}
-    const k = Math.max(0, wordCursor - 1);
-    if (k !== slamWord) {
-      slamWord = k;
-      resetWordCache();
-      applySlots();
-    }
-    const el = pEl?.children[0];
-    if (!el) {return;}
-    const cue = cues[k];
-    const age = Math.max(0, t - cue.time);
-    const hit =
-      Math.exp(-age / Math.max(0.05, cfg.slam.decay)) * (0.45 + 0.55 * cue.strength) * (0.6 + 0.4 * bass);
-    const fl = flashAmount(k, age);
-    setVar(el, '--vis', 1, lastVis, 0);
-    setVar(el, '--hit', hit, lastHit, 0);
-    setVar(el, '--fl', fl, lastFl, 0);
-    // In slam the word keeps its rest position: each word drops at a
-    // slightly different spot on screen (this is intended, it "dances").
-    const [tx, ty] = wordOffset(k, fl, cfg.flash.restOffset);
-    setVar(el, '--tx', tx, lastTx, 0);
-    setVar(el, '--ty', ty, lastTy, 0);
-  }
-
   /**
    * Advances the overlay up to the current instant. Idempotent: called by the
    * rAF loop and, as a fallback, by an interval (throttled tab, sleep).
@@ -305,13 +125,42 @@
     // syncOffset < 0 = the lyrics arrive ahead of the music.
     const raw = getTime() - cfg.syncOffset;
     const t = Number.isFinite(raw) ? raw : 0;
-    const i = findLine(t);
-    if (i !== idx) {showLine(i);}
-    if (i < 0) {return;}
-    const m = lineMotion;
-    const bass = clamp01(getBass(t));
-    if (m.mode === 'slam') {slamFrame(t, m, bass);}
-    else {fillFrame(t, lines[i].end, m, bass);}
+    view ??= new LyricsView(lines, motion, cfg, (at) => getEnergy(at), (at) => getBass(at));
+    const f = view.at(t);
+    if (f.lineIndex !== domLine) {
+      domLine = f.lineIndex;
+      mode = f.mode;
+      chorus = f.chorus;
+      boost = f.boost;
+      words = f.words;
+      resetWordCache();
+      // Re-arms the CSS entrance (animation replayed on every line).
+      if (f.lineIndex >= 0) {
+        enter = false;
+        clearTimeout(enterTimer);
+        enterTimer = setTimeout(() => {
+          enter = true;
+        }, 16);
+      }
+    }
+    if (f.lineIndex !== domLine || f.version !== domVersion) {
+      domVersion = f.version;
+      slots = f.slots;
+      subText = f.subText;
+    }
+    // Word states → CSS variables (only the words that really moved).
+    const p = pEl;
+    if (!p || f.lineIndex < 0) {return;}
+    const els = p.children;
+    const n = Math.min(els.length, f.states.length);
+    for (let k = 0; k < n; k++) {
+      const s = f.states[k];
+      setVar(els[k], '--vis', s.vis, lastVis, k);
+      setVar(els[k], '--hit', s.hit, lastHit, k);
+      setVar(els[k], '--fl', s.fl, lastFl, k);
+      setVar(els[k], '--tx', s.tx, lastTx, k);
+      setVar(els[k], '--ty', s.ty, lastTy, k);
+    }
   }
 
   /**
