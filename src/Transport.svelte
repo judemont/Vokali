@@ -12,13 +12,26 @@
     playing: boolean;
     position: number;
     duration: number;
+    /** Video export: null = idle, 0..1 = running. */
+    exportProgress: number | null;
     onTogglePlay: () => void;
     onSeek: (fraction: number) => void;
+    onExport: () => void;
     onNewTrack: () => void;
   }
 
-  const { visible, title, playing, position, duration, onTogglePlay, onSeek, onNewTrack }: Props =
-    $props();
+  const {
+    visible,
+    title,
+    playing,
+    position,
+    duration,
+    exportProgress,
+    onTogglePlay,
+    onSeek,
+    onExport,
+    onNewTrack
+  }: Props = $props();
 
   /** Fraction played (0..100). 0 as long as the duration is unknown. */
   const percent = $derived(duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0);
@@ -53,6 +66,24 @@
         {/if}
       </button>
       <span class="title" title={title}>{title}</span>
+      {#if exportProgress !== null}
+        <span class="exporting">exporting {Math.round(exportProgress * 100)}%</span>
+      {/if}
+      <!-- Download: renders the karaoke to a video file. While it runs, the
+           same button cancels. -->
+      <button class="icon" onclick={onExport} aria-label={exportProgress !== null ? 'Cancel export' : 'Export video'}>
+        {#if exportProgress !== null}
+          <svg viewBox="0 0 12 12" width="12" height="12">
+            <path d="M2.5 2.5 l7 7 M9.5 2.5 l-7 7" fill="none" stroke="currentColor" stroke-width="1.2" />
+          </svg>
+        {:else}
+          <svg viewBox="0 0 12 12" width="12" height="12">
+            <path d="M6 1.2 v5.6" fill="none" stroke="currentColor" stroke-width="1.2" />
+            <path d="M3.4 4.8 6 7.4 8.6 4.8" fill="none" stroke="currentColor" stroke-width="1.2" />
+            <path d="M1.6 10.4 h8.8" fill="none" stroke="currentColor" stroke-width="1.2" />
+          </svg>
+        {/if}
+      </button>
       <button class="icon" onclick={onNewTrack} aria-label="New track">
         <svg viewBox="0 0 12 12" width="12" height="12">
           <path
@@ -97,6 +128,15 @@
     display: flex;
     align-items: center;
     gap: 1.1rem;
+  }
+
+  .exporting {
+    color: rgba(207, 208, 221, 0.55);
+    font-size: 0.66rem;
+    font-weight: 300;
+    letter-spacing: 0.1em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .title {

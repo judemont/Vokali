@@ -20,6 +20,7 @@ It was made for parties. A TV, a playlist, no DJ, no tired visualizer from 2008 
 - **The lyrics, huge, word by word.** Everyone in the room can read them — and sings along. When a word lands hard, the screen flashes with it.
 - **Visuals that answer the music.** Beats, colors, pulses: the picture moves with the song, and when the chorus comes in, the screen rises with it.
 - **It has already heard the whole track.** Before the first frame, Vokali has listened through the entire song once. Nothing reacts late — every hit is already planned.
+- **Take the night home.** One button in the player renders the karaoke into a video, picture and sound — ready to share before the party is even over.
 
 <!-- SCREENSHOT: the home screen with a few tracks in the library -->
 <p align="center">
@@ -48,6 +49,8 @@ Grab the latest [release](https://github.com/judemont/Vokali/releases) for your 
 - **Windows** — NSIS installer (updates itself)
 
 Updates are signed: a tampered release cannot install itself.
+
+One extra: saving a video needs FFmpeg on the system (most distros ship it; otherwise `sudo apt install ffmpeg`). The app tells you if it is missing.
 
 ## Build it yourself
 

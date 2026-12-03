@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { deleteTrack, downloadTrack, listLibrary, onDownloadProgress, openDevtools, quitApp, readTrack } from './lib/ipc';
+  import { deleteTrack, downloadTrack, isDesktop, listLibrary, onDownloadProgress, openDevtools, quitApp, readTrack } from './lib/ipc';
   import type { TrackMeta } from './lib/ipc-types';
   import { CONFIG } from './lib/config';
   import { analyzeTrack, sampleCurve, type TrackAnalysis } from './lib/analysis';
@@ -8,6 +8,7 @@
   import { VisualEngine } from './lib/engine';
   import { fetchLyrics, type Lyrics, type LyricsDebug } from './lib/lyrics';
   import { buildMotion, type LineMotion } from './lib/motion';
+  import { ExportCancelled, startExport, type ExportRun } from './lib/export';
   import { Player, createAudioContext } from './lib/player';
   import DebugPanel from './DebugPanel.svelte';
   import LyricsOverlay from './Lyrics.svelte';
@@ -41,6 +42,10 @@
   let library = $state<TrackMeta[]>([]);
   /** Speed shown during the download ("2.41MiB/s"). */
   let speed = $state('');
+  /** Video export: null = idle, 0..1 while running (button in the transport). */
+  let exportProgress = $state<number | null>(null);
+  /** Short-lived message at the bottom (export saved / failed). */
+  let exportToast = $state('');
 
   /** Non-reactive handles, only touched from event handlers / timers. */
   let canvas: HTMLCanvasElement | undefined;
@@ -52,6 +57,9 @@
   let uiTimer: ReturnType<typeof setTimeout> | null = null;
   let posTimer: ReturnType<typeof setInterval> | null = null;
   let endTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Running export — deliberately survives a track change (independent job). */
+  let exportRun: ExportRun | null = null;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
   /** Track ready to play, held back while the "no lyrics" screen is up. */
   let pendingBuffer: AudioBuffer | null = null;
   let pendingAnalysis: TrackAnalysis | null = null;
@@ -175,6 +183,8 @@
       const bytes = await readTrack(id);
       const meta = library.find((t) => t.id === id);
       title = meta?.title ?? 'Untitled';
+      // The export button needs the track id (audio muxing) — keep the meta.
+      currentMeta = meta ?? null;
       phase = 'analyzing';
       status = 'listening through the whole track';
       const buffer = await decodeBytes(bytes);
@@ -375,6 +385,65 @@
     return sampleCurve(analysis.low, analysis.hopTime, t);
   }
 
+  // ── video export ───────────────────────────────────────────────────────────
+
+  /** Shows a short message at the bottom (where the transport lives). */
+  function notify(message: string): void {
+    exportToast = message;
+    if (toastTimer) {clearTimeout(toastTimer);}
+    toastTimer = setTimeout(() => {
+      exportToast = '';
+      toastTimer = null;
+    }, 6000);
+  }
+
+  /**
+   * The download button: renders the current karaoke into a video. The
+   * export runs off-screen and keeps going if the user changes track —
+   * only the button (or closing the app) stops it.
+   */
+  function toggleExport(): void {
+    if (exportRun) {
+      exportRun.cancel();
+      return;
+    }
+    const analysis = currentAnalysis;
+    const meta = currentMeta;
+    if (!analysis || !meta) {return;}
+    if (!isDesktop()) {
+      notify('video export is only available in the app');
+      return;
+    }
+    exportProgress = 0;
+    exportRun = startExport(
+      {
+        analysis,
+        lyrics: activeLyrics,
+        motion: activeMotion,
+        duration: player?.duration ?? meta.duration,
+        trackId: meta.id,
+        title
+      },
+      CONFIG,
+      (p) => {
+        exportProgress = p;
+      }
+    );
+    void exportRun.promise
+      .then((path) => {
+        notify(`video saved: ${path}`);
+      })
+      .catch((err: unknown) => {
+        // A cancel is a choice, not a failure: no red message for it.
+        if (err instanceof ExportCancelled) {notify('export cancelled');}
+        else {notify(err instanceof Error ? err.message : 'the export failed');}
+      })
+      .finally(() => {
+        exportRun = null;
+        exportProgress = null;
+      });
+  }
+
   // ── auto-hiding UI ────────────────────────────────────────────────────────
 
   function pokeUI(): void {
@@ -493,14 +562,20 @@
     {playing}
     {position}
     {duration}
+    {exportProgress}
     onTogglePlay={togglePlay}
     onSeek={seek}
+    onExport={toggleExport}
     onNewTrack={newTrack}
   />
 {/if}
 
 <!-- Update: discreet, on the home screen only. -->
 <UpdateNotice visible={phase === 'input' || phase === 'missing' || phase === 'error'} />
+<!-- Export result / failure message, shown wherever the user is. -->
+{#if exportToast !== ''}
+  <div class="toast" role="status">{exportToast}</div>
+{/if}
 <DebugPanel
   visible={debugVisible}
   phase={phase}
@@ -537,6 +612,36 @@
     pointer-events: none;
     transition-property: opacity;
     transition-timing-function: ease;
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 8.5rem;
+    z-index: 60;
+    transform: translateX(-50%);
+    max-width: 80vw;
+    padding: 0.55rem 1rem;
+    border-radius: 999px;
+    background: rgba(12, 12, 18, 0.85);
+    color: #cfd0dd;
+    font-size: 0.72rem;
+    font-weight: 300;
+    letter-spacing: 0.06em;
+    text-align: center;
+    pointer-events: none;
+    animation: toast-in 0.4s ease;
+  }
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 6px);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
   }
 
   .endfade.on {
