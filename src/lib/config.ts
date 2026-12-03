@@ -438,7 +438,8 @@ export const CONFIG: Config = {
      */
     width: 1280,
     height: 720,
-    fps: 30,
+    /* 24 fps: the art moves slowly, the flashes still land, 20% less work. */
+    fps: 24,
     quality: 0.85
   }
 };

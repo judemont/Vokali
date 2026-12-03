@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { TrackMeta } from './lib/ipc-types';
+  import type { ExportStats } from './lib/export';
   import type { Lyrics, LyricsDebug } from './lib/lyrics';
 
   /**
@@ -13,9 +14,10 @@
     meta: TrackMeta | null;
     debug: LyricsDebug | null;
     lyrics: Lyrics | null;
+    exportStats: ExportStats | null;
   }
 
-  const { visible, phase, title, meta, debug, lyrics }: Props = $props();
+  const { visible, phase, title, meta, debug, lyrics, exportStats }: Props = $props();
 
   /** Lines that carry a per-word timing. */
   const wordSyncedLines = $derived(lyrics === null ? 0 : lyrics.lines.filter((l) => l.wordTimes !== undefined).length);
@@ -67,6 +69,17 @@
       </div>
     {:else}
       <div class="row"><span>lyrics</span><b>not looked up yet</b></div>
+    {/if}
+    {#if exportStats}
+      {@const s = exportStats}
+      <div class="row">
+        <span>export</span>
+        <b>
+          {s.width}×{s.height} · render {s.renderMs.toFixed(1)}ms · encode {s.encodeMs.toFixed(
+            1
+          )}ms · send {s.sendMs.toFixed(1)}ms · {s.fps.toFixed(1)} fps
+        </b>
+      </div>
     {/if}
   </div>
 {/if}

@@ -9,6 +9,13 @@
  * renderer and streamed to the Rust side, where FFmpeg muxes them with the
  * local audio file — the exported video is sample-accurate with the music.
  *
+ * Speed: the JPEG encode of a frame is the expensive step, so it runs
+ * pipelined — the encode of frame N overlaps the rendering of frame N+1
+ * (two composite buffers alternate; whether the WebView encodes off-thread
+ * decides the gain, it never hurts). Frames travel in batches, and the
+ * phase timings are reported so the pace can be diagnosed on a real
+ * machine (`onStats`, shown in the F8 debug panel).
+ *
  * The export is independent of playback: it keeps running if the user
  * changes track, pauses or quits the current one. Only the cancel button
  * (or closing the app) stops it.
@@ -39,16 +46,19 @@ export interface ExportJob {
   title: string;
 }
 
-/** Concatenates a batch into one buffer — image2pipe reads them back to back. */
-function mergeBytes(parts: readonly Uint8Array[]): Uint8Array {
-  const total = parts.reduce((n, p) => n + p.byteLength, 0);
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.byteLength;
-  }
-  return out;
+/** Where the milliseconds went, per frame on average (F8 debug panel). */
+export interface ExportStats {
+  width: number;
+  height: number;
+  /** Sample + GL render + composite + lyrics paint. */
+  renderMs: number;
+  /** Wall time from `toBlob` kickoff to the encoded blob resolving. */
+  encodeMs: number;
+  /** Blob bytes → merged batch → IPC (amortized per frame). */
+  sendMs: number;
+  /** Overall pace, frames of video per second of wall time. */
+  fps: number;
+  frames: number;
 }
 
 /** Raised on cancel: the caller reports nothing, everything is cleaned up. */
@@ -99,17 +109,31 @@ function toJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
   });
 }
 
+/** Concatenates a batch into one buffer — image2pipe reads them back to back. */
+function mergeBytes(parts: readonly Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.byteLength, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
+}
+
 /**
  * Starts the export. Returns immediately: the caller follows the progress
- * through `onProgress` (0..1) and the returned promise.
+ * through `onProgress` (0..1, plus wall seconds left) and can watch the
+ * phase timings through `onStats`.
  */
 export function startExport(
   job: ExportJob,
   cfg: Config,
-  onProgress: (p: number, secondsLeft: number) => void
+  onProgress: (p: number, secondsLeft: number) => void,
+  onStats?: (stats: ExportStats) => void
 ): ExportRun {
   let cancelled = false;
-  const promise = run(job, cfg, onProgress, () => cancelled);
+  const promise = run(job, cfg, onProgress, onStats, () => cancelled);
   return {
     promise,
     cancel: () => {
@@ -122,10 +146,27 @@ export function startExport(
   };
 }
 
+interface Composite {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+}
+
+function makeComposite(width: number, height: number): Composite {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('the export canvas could not be created');
+  }
+  return { canvas, ctx };
+}
+
 async function run(
   job: ExportJob,
   cfg: Config,
   onProgress: (p: number, secondsLeft: number) => void,
+  onStats: ((stats: ExportStats) => void) | undefined,
   isCancelled: () => boolean
 ): Promise<string> {
   const { analysis, lyrics, motion, duration } = job;
@@ -135,7 +176,8 @@ async function run(
   await exportBegin({ width, height, fps, trackId: job.trackId, title: job.title });
 
   // Off-screen stage: a hidden container with the GL canvas (the art) and
-  // the 2D canvas (art + lyrics) that gets JPEG-encoded each frame.
+  // two composite canvases (art + lyrics) — the JPEG encode of one runs
+  // while the next frame is painted on the other.
   const host = document.createElement('div');
   host.style.cssText =
     'position:fixed;top:0;left:-100000px;width:' +
@@ -144,19 +186,13 @@ async function run(
     String(height) +
     'px;';
   const glCanvas = document.createElement('canvas');
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = width;
-  outCanvas.height = height;
-  host.append(glCanvas, outCanvas);
+  host.append(glCanvas);
   document.body.appendChild(host);
-  const ctx = outCanvas.getContext('2d');
-  if (!ctx) {
-    host.remove();
-    throw new Error('the export canvas could not be created');
-  }
-
   let renderer: Renderer | null = null;
   try {
+    const composites = [makeComposite(width, height), makeComposite(width, height)];
+    host.append(composites[0].canvas, composites[1].canvas);
+
     // The deterministic pair, twin of what the screen shows: same analysis,
     // same lyrics, same staging — driven by a virtual clock instead of the
     // audio one, at exactly `fps` steps.
@@ -175,42 +211,99 @@ async function run(
 
     const frames = Math.max(1, Math.ceil(duration * fps));
     const dt = 1 / fps;
-    // Batching: one IPC call carries several frames (a straight
-    // concatenation — FFmpeg's image2pipe delimits JPEGs by itself),
-    // and the measured rate feeds the remaining-time estimate.
-    const startedAt = performance.now();
+
+    // ── batching + stats accumulators ────────────────────────────────────
     let batch: Uint8Array[] = [];
     let batchBytes = 0;
+    const startedAt = performance.now();
+    let renderNs = 0;
+    let renderCount = 0;
+    let encodeNs = 0;
+    let sendNs = 0;
+
+    /** One frame into the pipe (or several: image2pipe self-delimits). */
+    const flush = async (): Promise<void> => {
+      if (batch.length === 0) {return;}
+      const t0 = performance.now();
+      await exportFrame(mergeBytes(batch));
+      sendNs += (performance.now() - t0) * 1e6;
+      batch = [];
+      batchBytes = 0;
+    };
+
+    const reportStats = (): void => {
+      if (!onStats) {return;}
+      const elapsedS = Math.max(0.001, (performance.now() - startedAt) / 1000);
+      onStats({
+        width,
+        height,
+        renderMs: renderCount > 0 ? renderNs / renderCount / 1e6 : 0,
+        encodeMs: renderCount > 0 ? encodeNs / renderCount / 1e6 : 0,
+        sendMs: renderCount > 0 ? sendNs / renderCount / 1e6 : 0,
+        fps: renderCount / elapsedS,
+        frames
+      });
+    };
+
+    /** Collects a finished encode into the batch (timed, it is the send leg). */
+    const collect = async (pending: { promise: Promise<Blob> }): Promise<void> => {
+      const t0 = performance.now();
+      const blob = await pending.promise;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      sendNs += (performance.now() - t0) * 1e6;
+      batch.push(bytes);
+      batchBytes += bytes.byteLength;
+      if (batch.length >= BATCH_FRAMES || batchBytes >= BATCH_BYTES) {await flush();}
+    };
+
+    /** Encode in flight; at most two at a time (one per composite buffer). */
+    let pending: { promise: Promise<Blob>; startedAt: number } | null = null;
+
     for (let i = 0; i < frames; i++) {
       if (isCancelled()) {throw new ExportCancelled();}
       const t = i * dt;
 
+      // ── render + composite (overlaps the previous frame's encode) ──
+      const comp = composites[i % 2];
+      const r0 = performance.now();
       const state = timeline.sample(t, dt);
       renderer.render(state, dt);
       // Same task as the GL draw: the drawing buffer is still valid here.
-      ctx.drawImage(glCanvas, 0, 0);
+      comp.ctx.drawImage(glCanvas, 0, 0);
       if (view) {
         // Same clock as the screen: audio time minus the sync offset.
-        drawLyricFrame(ctx, view.at(t - cfg.lyrics.motion.syncOffset), width, height, cfg.lyrics.motion);
+        drawLyricFrame(
+          comp.ctx,
+          view.at(t - cfg.lyrics.motion.syncOffset),
+          width,
+          height,
+          cfg.lyrics.motion
+        );
       }
+      renderNs += (performance.now() - r0) * 1e6;
+      renderCount++;
 
-      const blob = await toJpeg(outCanvas, quality);
-      batch.push(new Uint8Array(await blob.arrayBuffer()));
-      batchBytes += batch[batch.length - 1].byteLength;
-      if (batch.length >= BATCH_FRAMES || batchBytes >= BATCH_BYTES || i === frames - 1) {
-        await exportFrame(mergeBytes(batch));
-        batch = [];
-        batchBytes = 0;
+      // Kick this frame's encode without waiting for it…
+      const kicked = { promise: toJpeg(comp.canvas, quality), startedAt: performance.now() };
+      // …then collect the PREVIOUS frame's encode, which has had a whole
+      // render to finish in the background. Collecting before rendering the
+      // next frame would leave the pipeline no time to overlap.
+      if (pending) {
+        await collect(pending);
+        encodeNs += (kicked.startedAt - pending.startedAt) * 1e6;
       }
+      pending = kicked;
 
-      // Remaining wall time, from the pace measured since the start:
-      // frames left divided by the frames-per-second we are sustaining.
       const elapsed = Math.max(0.001, (performance.now() - startedAt) / 1000);
-      const rate = (i + 1) / elapsed;
+      const rate = renderCount / elapsed;
       onProgress((i + 1) / frames, (frames - i - 1) / Math.max(0.1, rate));
+      if (i % 24 === 0) {reportStats();}
       // Let the live UI breathe between frames.
       await yieldToUI();
     }
+    if (pending) {await collect(pending);}
+    await flush();
+    reportStats();
 
     try {
       return await exportFinish();

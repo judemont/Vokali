@@ -8,7 +8,7 @@
   import { VisualEngine } from './lib/engine';
   import { fetchLyrics, type Lyrics, type LyricsDebug } from './lib/lyrics';
   import { buildMotion, type LineMotion } from './lib/motion';
-  import { ExportCancelled, startExport, type ExportRun } from './lib/export';
+  import { ExportCancelled, startExport, type ExportRun, type ExportStats } from './lib/export';
   import { Player, createAudioContext } from './lib/player';
   import DebugPanel from './DebugPanel.svelte';
   import LyricsOverlay from './Lyrics.svelte';
@@ -46,6 +46,8 @@
   let exportProgress = $state<number | null>(null);
   /** Seconds of export left, from the measured frame rate (null = unknown). */
   let exportEta = $state<number | null>(null);
+  /** Export phase timings (F8 debug panel) — how the pace spends itself. */
+  let exportStats = $state<ExportStats | null>(null);
   /** Short-lived message at the bottom (export saved / failed). */
   let exportToast = $state('');
 
@@ -433,6 +435,9 @@
         // Shown once the pace settles (the first frames are misleadingly
         // fast — the encoder pipe is still empty).
         exportEta = p > 0.03 ? secondsLeft : null;
+      },
+      (stats) => {
+        exportStats = stats;
       }
     );
     void exportRun.promise
@@ -448,6 +453,7 @@
         exportRun = null;
         exportProgress = null;
         exportEta = null;
+        exportStats = null;
       });
   }
 
@@ -591,6 +597,7 @@
   meta={currentMeta}
   debug={lyricsDebug}
   lyrics={activeLyrics}
+  {exportStats}
 />
 
 <!-- End-of-track fade: the black rises, then the home screen comes back. -->
