@@ -1,0 +1,31 @@
+[package]
+name = "vokali"
+version = "3.0.0"
+description = "Vokali — bring your music to life."
+edition = "2021"
+rust-version = "1.77"
+authors = ["judemont <julien@rmbi.ch>"]
+
+[lib]
+name = "vokali_lib"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Le cœur : fenêtre WebView système, IPC typé, événements. Aucun Chromium embarqué.
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Téléchargement du binaire yt-dlp + de l'audio : HTTP bloquant dans un thread dédié.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+sha2 = "0.10"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
