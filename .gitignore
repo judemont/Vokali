@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.DS_Store
+*.local
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/
+
+# Update signing: the private key never enters the repository
+# (it lives in ~/.tauri/ and in the GitHub secrets).
+*.key
+*.key.pub
+*.password

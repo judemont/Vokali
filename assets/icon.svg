@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  VOKALI — source icon.
+  The app's language: three additive glows (blue, violet, magenta) dissolving
+  into a deep black. No letter, no symbol — the app's rendering IS the logo.
+  Render: rsvg-convert -w 512 -h 512 assets/icon.svg -o build/icon.png
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <!-- Background: deep black, faintly gradient toward the center -->
+    <radialGradient id="bg" cx="50%" cy="42%" r="75%">
+      <stop offset="0%" stop-color="#0d0b18"/>
+      <stop offset="100%" stop-color="#050508"/>
+    </radialGradient>
+
+    <!-- The app's three glows, additive through stacking -->
+    <radialGradient id="cyan" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7c3aed" stop-opacity="0.98"/>
+      <stop offset="55%" stop-color="#7c3aed" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#7c3aed" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="magenta" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#c026d3" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#c026d3" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#c026d3" stop-opacity="0"/>
+    </radialGradient>
+
+    <clipPath id="rounded">
+      <rect x="0" y="0" width="512" height="512" rx="112" ry="112"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#rounded)">
+    <rect x="0" y="0" width="512" height="512" fill="url(#bg)"/>
+
+    <!-- Three soft circles, positioned like the live visual -->
+    <circle cx="188" cy="196" r="150" fill="url(#cyan)"/>
+    <circle cx="316" cy="262" r="170" fill="url(#violet)"/>
+    <circle cx="244" cy="364" r="150" fill="url(#magenta)"/>
+
+    <!-- A brighter core where everything crosses -->
+    <circle cx="256" cy="268" r="34" fill="#f0abfc" opacity="0.85"/>
+    <circle cx="256" cy="268" r="10" fill="#ffffff"/>
+  </g>
+
+  <!-- Faint outline so the icon also lives on a light background -->
+  <rect x="2" y="2" width="508" height="508" rx="110" ry="110"
+        fill="none" stroke="#e8e9f2" stroke-opacity="0.14" stroke-width="4"/>
+</svg>

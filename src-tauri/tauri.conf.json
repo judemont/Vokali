@@ -1,0 +1,66 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Vokali",
+  "version": "3.0.0",
+  "identifier": "coffee.jdm.vokali",
+  "build": {
+    "beforeDevCommand": "npm run dev:web",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Vokali",
+        "width": 1280,
+        "height": 800,
+        "fullscreen": true,
+        "decorations": false,
+        "resizable": false,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; media-src 'self' blob: data:"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/judemont/Vokali/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM2NkM4ODY1Nzk1NkRCMDEKUldRQjIxWjVaWWhzTnJKWEdSQnc1Y2libm92dTFseVZFdkdRVFMzeis0R3JYM3VwT1Bsb3pxd1gK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage", "deb"],
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ],
+    "category": "Music",
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
+      "deb": {
+        "recommends": [
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-libav"
+        ]
+      }
+    },
+    "shortDescription": "Bring your music to life.",
+    "longDescription": "Paste a YouTube link: Vokali downloads the track, analyzes it in full, then paints it as slow, flowing color with karaoke lyrics."
+  }
+}

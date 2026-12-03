@@ -1,0 +1,108 @@
+name: release
+
+# Pushing a "v3.1.0" tag builds the bundles, signs them and opens a
+# **draft** release. Publishing that draft on GitHub is the deployment
+# gesture: `latest.json` then becomes the answer of `/releases/latest`,
+# and already installed apps see the update.
+#
+#   npm run version:set 3.1.0 && git tag v3.1.0 && git push origin v3.1.0
+#
+# Required secrets (Settings → Secrets and variables → Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           contents of ~/.tauri/vokali.key
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  contents of ~/.tauri/vokali.password
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      # Sequential on purpose: both jobs write the same `latest.json`
+      # into the release, and it must end up containing every platform.
+      max-parallel: 1
+      matrix:
+        include:
+          # Oldest supported glibc: the AppImage stays portable on
+          # Debian 12 / Ubuntu 22.04. Do not build on a recent distro.
+          - os: ubuntu-22.04
+            bundles: appimage,deb
+          - os: windows-latest
+            bundles: nsis
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # A tag pushed without the version bump would ship a bundle whose inner
+      # version lies about itself (and an updater that reoffers the same
+      # release forever). Fail here, in seconds, not after the build.
+      - name: Tag matches the sources
+        env:
+          TAG: ${{ github.ref_name }}
+        # No shell variable on purpose: the Windows runner uses pwsh, where
+        # "$TAG" is not the environment. version.mjs reads TAG itself.
+        run: node scripts/version.mjs --check-tag
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+
+      # WebKitGTK + the GStreamer plugins that `bundleMediaFramework` bundles
+      # into the AppImage: without them, the track downloads but does not decode.
+      - name: System dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-libav \
+            gstreamer1.0-pulseaudio gstreamer1.0-alsa
+
+      # `bundleMediaFramework` copies as-is every plugin present on the
+      # machine. The Python bridge would bundle a libpython without its standard
+      # library and would kill the audio decoder at startup ("Fatal Python
+      # error: Failed to import encodings module" — see scripts/package.mjs).
+      - name: Exclude the GStreamer Python plugin
+        if: runner.os == 'Linux'
+        run: sudo rm -f /usr/lib/*/gstreamer-1.0/libgstpython*
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npm run check
+
+      - name: Lint
+        run: npm run lint
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Vokali ${{ github.ref_name }}
+          releaseBody: |
+            AppImage for any Linux, `.deb` for Debian/Ubuntu, NSIS installer for Windows.
+
+            The `.sig` files and `latest.json` serve the automatic updates:
+            do not delete them from an already published release.
+          # Draft: nothing is public until Publish is clicked.
+          releaseDraft: true
+          prerelease: false
+          args: --bundles ${{ matrix.bundles }}

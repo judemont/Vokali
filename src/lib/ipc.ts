@@ -1,0 +1,85 @@
+/**
+ * VOKALI — typed bridge to the Rust backend (Tauri).
+ *
+ * The whole renderer goes through this module: no direct `invoke` in the
+ * components. The contract is deliberately minimal — the shell only does what
+ * a tab cannot do (fullscreen window, yt-dlp, library,
+ * wake lock); analysis, rendering and lyrics live on the web side.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+import type { DownloadProgress, HttpReply, TrackMeta, YtdlpStatus } from './ipc-types';
+
+export type { DownloadProgress, HttpReply, TrackMeta, YtdlpStatus } from './ipc-types';
+
+/** Are we really inside the desktop shell (and not a bare tab)? */
+export function isDesktop(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/** Download (or find again in the library) a track from a YouTube link. */
+export function downloadTrack(url: string): Promise<TrackMeta> {
+  return invoke<TrackMeta>('download_track', { url });
+}
+
+/** Bytes of the audio file, ready for decodeAudioData. */
+export function readTrack(id: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>('read_track', { id });
+}
+
+/** Local library, most recent first. */
+export function listLibrary(): Promise<TrackMeta[]> {
+  return invoke<TrackMeta[]>('list_library');
+}
+
+/** Delete a track (audio + meta), returns the remaining library. */
+export function deleteTrack(id: string): Promise<TrackMeta[]> {
+  return invoke<TrackMeta[]>('delete_track', { id });
+}
+
+/** Downloader state (ready, path, version). */
+export function ytdlpStatus(): Promise<YtdlpStatus> {
+  return invoke<YtdlpStatus>('ytdlp_status');
+}
+
+/** Keep the screen from turning off (system solution, cf. awake.rs). */
+export async function setKeepAwake(active: boolean): Promise<void> {
+  await invoke('set_keep_awake', { active });
+}
+
+/**
+ * GET on the LRCLIB API, executed by the Rust backend.
+ * The WebView makes no cross-origin call: no CORS, no CSP, no
+ * `User-Agent` header (forbidden by WebKit) to handle.
+ */
+export function lyricsRequest(path: string): Promise<HttpReply> {
+  return invoke<HttpReply>('lyrics_request', { path });
+}
+
+/** Progress of the current download; returns the stop function. */
+export function onDownloadProgress(cb: (p: DownloadProgress) => void): () => void {
+  const pending = listen<DownloadProgress>('track:progress', (event) => { cb(event.payload); });
+  return () => {
+    void pending.then((unlisten) => { unlisten(); });
+  };
+}
+
+/** Quit the application (Ctrl+Q — no more native menu bar). */
+export async function quitApp(): Promise<void> {
+  await invoke('quit');
+}
+
+/** WebView inspector (F12): no effect outside a development build. */
+export async function openDevtools(): Promise<void> {
+  await invoke('open_devtools');
+}
+
+/**
+ * Can the app replace itself? True for the AppImage, false for a
+ * `.deb` installed by the system (and outside desktop).
+ */
+export function selfUpdateSupported(): Promise<boolean> {
+  return invoke<boolean>('self_update_supported');
+}

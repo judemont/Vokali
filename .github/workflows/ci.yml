@@ -1,0 +1,133 @@
+name: ci
+
+# The gate that every change goes through. A tag build (release.yml) is too
+# late to discover a broken type, a lint error or a failing unit test: main
+# must be green before the tag is even created.
+#
+# To make it blocking, mark both jobs below as required status checks in
+# Settings → Branches → Branch protection rules (branch `main`).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A new push on the same branch makes the previous run irrelevant: cancel it
+# instead of burning a runner on a stale commit.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Lint, types and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # ESLint with type information (`--max-warnings 0`: no warnings either).
+      - name: Lint
+        run: npm run lint
+
+      - name: Types (svelte-check)
+        run: npm run check
+
+      # Catches what neither tsc nor ESLint sees: a broken import graph,
+      # a Svelte template that does not compile, a missing asset.
+      - name: Build
+        run: npm run build
+
+  commits:
+    name: Commit messages
+    # Nothing to judge when the workflow is started by hand.
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history: a pull request is judged on all of its commits.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Commits of the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/lint-commits.mjs "$BASE..$HEAD"
+
+      # A squash merge turns the pull request title into the commit message,
+      # so it has to follow the convention too.
+      - name: Pull request title
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: node scripts/lint-commits.mjs --message "$TITLE"
+
+      - name: Commits pushed to main
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: node scripts/lint-commits.mjs "$BEFORE..$AFTER"
+
+  rust:
+    name: "Rust: fmt, clippy, tests"
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # `tauri::generate_context!()` embeds `../dist` at compile time: the
+      # frontend has to exist before cargo compiles this crate at all.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the frontend for the embedder
+        run: npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+
+      # WebKitGTK headers: without them the `webkit2gtk-sys` crate cannot build.
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      # No compile needed: fails in seconds, before the expensive steps.
+      - name: Formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      # `--all-targets` also lints the test code itself.
+      - name: Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      # Network-dependent tests are `#[ignore]`d: the suite runs offline.
+      - name: Unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib

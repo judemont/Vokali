@@ -1,0 +1,46 @@
+/**
+ * IPC contract between the Rust backend (`src-tauri/src/library.rs`,
+ * `ytdlp.rs`) and the Svelte renderer.
+ *
+ * File with no imports at all: it stays usable everywhere (Vite ES on the web
+ * side, svelte-check on the test side) without pulling in a dependency.
+ */
+
+/** A track of the local library (an audio file + its meta). */
+export interface TrackMeta {
+  /** YouTube video id (11 characters). */
+  id: string;
+  title: string;
+  duration: number;
+  /** Date added (epoch ms). */
+  addedAt: number;
+  /** Absolute path of the audio file. */
+  file: string;
+}
+
+/** Current step during a download. */
+export type ProgressStage = 'ytdlp' | 'audio';
+
+/** Progress pushed from the backend to the renderer. */
+export interface DownloadProgress {
+  stage: ProgressStage;
+  /** 0..1, null when unknown (preparing…). */
+  percent: number | null;
+  /** Speed shown as-is, e.g. "2.41MiB/s". */
+  speed?: string;
+}
+
+/** yt-dlp downloader state as seen from the backend. */
+export interface YtdlpStatus {
+  ready: boolean;
+  path: string;
+  /** true = binary installed by the app in its data folder. */
+  managed: boolean;
+  version: string;
+}
+
+/** Raw HTTP response from the backend (LRCLIB lyrics: no CORS in the WebView). */
+export interface HttpReply {
+  status: number;
+  body: string;
+}
