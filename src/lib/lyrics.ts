@@ -193,20 +193,18 @@ export function parseLyricsFile(yaml: string, duration: number): LyricLine[] | n
     const nextStart = i + 1 < raw.length ? raw[i + 1].start : null;
     const prevEnd = i > 0 ? raw[i - 1].end : null;
     const time: number = r.start ?? prevEnd ?? 0;
-    const end: number = r.end ?? nextStart ?? duration;
-    const line: LyricLine = {
-      time,
-      end: Math.max(end, time + 0.4),
-      text: r.text,
-      chorus: false
-    };
+    // Words of this line stay before the next line begins.
+    const wordLimit = nextStart ?? duration;
+    let end: number = r.end ?? nextStart ?? duration;
+    const line: LyricLine = { time, end: 0, text: r.text, chorus: false };
+
     // wordTimes: only if enough words have a start_ms.
     const tokens = r.text.split(/\s+/).filter((w) => w !== '');
     const timed = r.words.filter((w) => w.t !== null);
     if (tokens.length > 0 && timed.length / tokens.length >= 0.5 && r.words.length > 0) {
       const n = Math.min(tokens.length, r.words.length);
       const times: number[] = [];
-      let lastT = line.time;
+      let lastT = time;
       for (let k = 0; k < n; k++) {
         const t = r.words[k].t;
         // Interpolates words without a timestamp between their neighbors.
@@ -217,14 +215,25 @@ export function parseLyricsFile(yaml: string, duration: number): LyricLine[] | n
         } else if (next > k && r.words[next].t !== null && times.length > 0) {
           v = (times[times.length - 1] + r.words[next].t) / 2;
         } else {
-          v = times.length > 0 ? times[times.length - 1] + 0.12 : line.time;
+          v = times.length > 0 ? times[times.length - 1] + 0.12 : time;
         }
-        v = Math.min(Math.max(v, lastT + 0.02), line.end + 0.3);
+        v = Math.min(Math.max(v, lastT + 0.02), wordLimit + 0.3);
         lastT = v;
         times.push(v);
       }
       line.wordTimes = times;
+
+      // Some LRCLIB word-sync files carry an end_ms equal to the START of the
+      // last word, which truncates the line to a fraction of a second. When we
+      // have word timings, the line lasts until its last word is sung, and at
+      // most until the next line starts (capped 2 s after the last word).
+      const lastWordStart = times[times.length - 1];
+      end = Math.max(end, lastWordStart + 0.35);
+      if (nextStart !== null && nextStart > time) {
+        end = Math.max(end, Math.min(nextStart, lastWordStart + 2.0));
+      }
     }
+    line.end = Math.max(end, time + 0.4);
     lines.push(line);
   }
   lines.sort((a, b) => a.time - b.time);
