@@ -214,8 +214,25 @@ pub fn begin(app: &AppHandle, request: ExportRequest) -> Result<String, String> 
         .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     let output = output_path(&dir, &request.title);
 
-    let mut child = Command::new(&ffmpeg)
-        .args(build_args(fps, Path::new(&meta.file), &output))
+    let audio = PathBuf::from(&meta.file);
+    let session = spawn_session(&ffmpeg, fps, &audio, output)?;
+    let path = session.output.display().to_string();
+    *guard = Some(session);
+    Ok(path)
+}
+
+/// Spawns FFmpeg for one export: frames on stdin, the audio file, an MP4 out.
+///
+/// Split out of [`begin`] so a whole export can be driven without a Tauri app
+/// handle — the regression test below does exactly that.
+fn spawn_session(
+    ffmpeg: &Path,
+    fps: u32,
+    audio: &Path,
+    output: PathBuf,
+) -> Result<Session, String> {
+    let mut child = Command::new(ffmpeg)
+        .args(build_args(fps, audio, &output))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -273,15 +290,13 @@ pub fn begin(app: &AppHandle, request: ExportRequest) -> Result<String, String> 
         });
     }
 
-    let path = output.display().to_string();
-    *guard = Some(Session {
+    Ok(Session {
         output,
         child,
         sender,
         writer_error,
         stderr_tail,
-    });
-    Ok(path)
+    })
 }
 
 /// Appends one JPEG frame. The pipe itself blocks on the writer thread, so
@@ -300,31 +315,57 @@ pub fn push_frame(body: &InvokeBody) -> Result<(), String> {
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
     {
-        return Err(format!("{error}\n{}", session_failure(session)));
+        return Err(format!("{error}\n{}", stderr_text(&session.stderr_tail)));
     }
     session
         .sender
         .send(bytes.clone())
-        .map_err(|_| format!("the encoder stopped\n{}", session_failure(session)))
+        .map_err(|_| format!("the encoder stopped\n{}", stderr_text(&session.stderr_tail)))
 }
 
 /// Closes stdin (last frame sent), waits for FFmpeg to finalize, returns the
 /// path of the finished video.
 pub fn finish() -> Result<String, String> {
     let mut guard = sessions().lock().map_err(|_| "export state poisoned")?;
-    let Some(mut session) = guard.take() else {
+    let Some(session) = guard.take() else {
         return Err("no export is running".to_string());
     };
-    // Dropping the sender closes the channel → the writer drops stdin → EOF.
-    wait_for_child(&mut session.child, FINAL_WAIT)?;
-    let status = session
-        .child
+    finish_session(session)
+}
+
+/// Ends one export: closes the frame pipe, then waits for the MP4.
+///
+/// The order matters and is the whole point of this function. FFmpeg keeps
+/// waiting for frames — even with `-shortest` — so it only writes the MP4
+/// index (and, with `+faststart`, only produces the final file at all) once
+/// its stdin reaches EOF. Dropping the sender is what closes the channel and
+/// therefore the pipe: waiting first would leave a video that no player can
+/// open until the app exits.
+fn finish_session(session: Session) -> Result<String, String> {
+    let Session {
+        output,
+        mut child,
+        sender,
+        stderr_tail,
+        writer_error: _,
+    } = session;
+    // EOF: the writer thread ends, drops stdin, FFmpeg finalizes and exits.
+    drop(sender);
+    if let Err(err) = wait_for_child(&mut child, FINAL_WAIT) {
+        let tail = stderr_text(&stderr_tail);
+        return Err(if tail.is_empty() {
+            err
+        } else {
+            format!("{err}\n{tail}")
+        });
+    }
+    let status = child
         .wait()
         .map_err(|e| format!("could not wait for FFmpeg: {e}"))?;
     if status.success() {
-        Ok(session.output.display().to_string())
+        Ok(output.display().to_string())
     } else {
-        Err(session_failure(&session))
+        Err(stderr_text(&stderr_tail))
     }
 }
 
@@ -341,11 +382,8 @@ pub fn cancel() {
 }
 
 /// The last lines of FFmpeg's stderr — a failure must say why.
-fn session_failure(session: &Session) -> String {
-    let tail = session
-        .stderr_tail
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+fn stderr_text(tail: &Arc<Mutex<Vec<u8>>>) -> String {
+    let tail = tail.lock().unwrap_or_else(|p| p.into_inner());
     let text = String::from_utf8_lossy(&tail);
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -412,5 +450,92 @@ mod tests {
         assert!(joined.contains("aac"));
         assert!(joined.ends_with("/tmp/out.mp4"));
         assert_eq!(args[0], "-hide_banner");
+    }
+
+    // ── the real thing: a few seconds piped into FFmpeg ──────────────────────
+    // Ignored by default (needs FFmpeg on the PATH and spawns processes); run
+    // it with `cargo test --lib -- --ignored` after touching the pipeline.
+
+    /// Builds a tiny export fixture: 2 s of audio and 48 JPEG frames.
+    fn fixture(dir: &Path) -> (PathBuf, Vec<Vec<u8>>) {
+        std::fs::create_dir_all(dir).expect("fixture dir");
+        let ffmpeg = resolve_ffmpeg().expect("ffmpeg");
+        let run = |args: &[&str]| {
+            let status = Command::new(&ffmpeg)
+                .args(args)
+                .current_dir(dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("ffmpeg fixture step");
+            assert!(status.success(), "ffmpeg fixture step failed: {args:?}");
+        };
+        run(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:a",
+            "aac",
+            "-y",
+            "audio.m4a",
+        ]);
+        run(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x90:rate=24",
+            "-frames:v",
+            "48",
+            "-y",
+            "frame%03d.jpg",
+        ]);
+        let frames = (1..=48)
+            .map(|i| std::fs::read(dir.join(format!("frame{i:03}.jpg"))).expect("fixture frame"))
+            .collect();
+        (dir.join("audio.m4a"), frames)
+    }
+
+    /// A missing stdin EOF leaves the MP4 unwritten; the EOF produces a video
+    /// FFmpeg reports as complete. This is the bug the export shipped with.
+    #[test]
+    #[ignore = "spawns ffmpeg"]
+    fn an_export_only_becomes_a_video_once_stdin_is_closed() {
+        let root = std::env::temp_dir().join(format!("vokali-export-test-{}", std::process::id()));
+        let (audio, frames) = fixture(&root);
+
+        // 1. Frames sent, sender still alive: FFmpeg must still be waiting.
+        let output = root.join("no-eof.mp4");
+        let session = spawn_session(
+            &resolve_ffmpeg().expect("ffmpeg"),
+            24,
+            &audio,
+            output.clone(),
+        )
+        .expect("spawn");
+        for frame in &frames {
+            session.sender.send(frame.clone()).expect("send frame");
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(
+            !output.exists(),
+            "without EOF FFmpeg must not produce the final file"
+        );
+
+        // 2. The same session, closed properly: a complete, playable video.
+        let path = finish_session(session).expect("finish");
+        assert!(output.exists(), "the finished export must exist");
+        let bytes = std::fs::read(&path).expect("read export");
+        assert!(
+            bytes.windows(4).any(|w| w == b"ftyp"),
+            "an MP4 needs its ftyp box"
+        );
+        assert!(
+            bytes.windows(4).any(|w| w == b"moov"),
+            "an MP4 without moov cannot be played"
+        );
+        assert!(bytes.len() > 10_000, "the export looks empty");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
