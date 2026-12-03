@@ -239,12 +239,28 @@ export interface PlaybackConfig {
   endFadeSeconds: number;
 }
 
+/* ─────────────────────────────────────────────────────────────────────────────
+ * EXPORT — the "download" button: the karaoke rendered off-screen into an
+ * MP4 (frames painted by the app, audio muxed from the local file).
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+export interface ExportConfig {
+  /** Frame size of the exported video. */
+  width: number;
+  height: number;
+  /** Frames per second. 30 is plenty for slow-moving generative art. */
+  fps: number;
+  /** JPEG quality of the frames sent to the encoder (0..1). */
+  quality: number;
+}
+
 export interface Config {
   palettes: PaletteDef[];
   analysis: AnalysisConfig;
   visual: VisualConfig;
   lyrics: LyricsConfig;
   playback: PlaybackConfig;
+  export: ExportConfig;
 }
 
 export const CONFIG: Config = {
@@ -411,5 +427,13 @@ export const CONFIG: Config = {
   playback: {
     loop: false,
     endFadeSeconds: 1.2
+  },
+
+  export: {
+    /* 1080p/30: sharp on a TV, encodes noticeably faster than 4K. */
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    quality: 0.92
   }
 };

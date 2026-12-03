@@ -186,6 +186,16 @@ export class Renderer {
     const dpr = Math.min(window.devicePixelRatio || 1, this.cfg.visual.maxPixelRatio);
     const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
+    this.resizeTo(w, h);
+  }
+
+  /**
+   * Explicit buffer size, bypassing the CSS layout: the video exporter
+   * renders off-screen at a fixed resolution, whatever the window shows.
+   */
+  resizeTo(width: number, height: number): void {
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;

@@ -155,6 +155,7 @@
     const n = Math.min(els.length, f.states.length);
     for (let k = 0; k < n; k++) {
       const s = f.states[k];
+      if (!s) {continue;} // a slot with no cue keeps its last written state
       setVar(els[k], '--vis', s.vis, lastVis, k);
       setVar(els[k], '--hit', s.hit, lastHit, k);
       setVar(els[k], '--fl', s.fl, lastFl, k);

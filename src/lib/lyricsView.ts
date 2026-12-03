@@ -53,8 +53,11 @@ export interface LyricFrame {
   version: number;
   /** Seconds since the line appeared (drives the entrance animation). */
   lineAge: number;
-  /** One state per displayed slot, in order. */
-  states: WordState[];
+  /**
+   * One state per displayed slot, in order. Sparse by construction: a slot
+   * with no cue (grid shorter than the sentence) stays `undefined`.
+   */
+  states: (WordState | undefined)[];
 }
 
 /** Deterministic hash 0..1: same word = same flash position, every play. */
@@ -112,7 +115,7 @@ export class LyricsView {
   private readonly wordJY = new Float32Array(64);
 
   /** The frame object handed out — reused, never reallocated. */
-  private readonly frame: LyricFrame & { states: WordState[] } = {
+  private readonly frame: LyricFrame & { states: (WordState | undefined)[] } = {
     lineIndex: -1,
     mode: 'flow',
     chorus: false,

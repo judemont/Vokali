@@ -10,9 +10,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-import type { DownloadProgress, HttpReply, TrackMeta, YtdlpStatus } from './ipc-types';
+import type { DownloadProgress, ExportRequest, HttpReply, TrackMeta, YtdlpStatus } from './ipc-types';
 
-export type { DownloadProgress, HttpReply, TrackMeta, YtdlpStatus } from './ipc-types';
+export type {
+  DownloadProgress,
+  ExportRequest,
+  HttpReply,
+  TrackMeta,
+  YtdlpStatus
+} from './ipc-types';
 
 /** Are we really inside the desktop shell (and not a bare tab)? */
 export function isDesktop(): boolean {
@@ -82,4 +88,28 @@ export async function openDevtools(): Promise<void> {
  */
 export function selfUpdateSupported(): Promise<boolean> {
   return invoke<boolean>('self_update_supported');
+}
+
+// ── video export ─────────────────────────────────────────────────────────────
+// One FFmpeg process per export: begin, then one raw invoke per JPEG frame
+// (the bytes go straight through IPC — no JSON encoding), then finish.
+
+/** Spawns FFmpeg; resolves with the path of the future MP4. */
+export function exportBegin(request: ExportRequest): Promise<string> {
+  return invoke<string>('export_begin', { request });
+}
+
+/** Streams one JPEG frame into the running export. */
+export function exportFrame(jpeg: Uint8Array): Promise<void> {
+  return invoke('export_frame', jpeg);
+}
+
+/** Ends the video (last frame already sent); resolves with the final path. */
+export function exportFinish(): Promise<string> {
+  return invoke<string>('export_finish');
+}
+
+/** Aborts the running export. */
+export async function exportCancel(): Promise<void> {
+  await invoke('export_cancel');
 }

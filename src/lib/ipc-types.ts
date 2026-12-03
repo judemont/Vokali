@@ -50,3 +50,15 @@ export interface HttpReply {
   status: number;
   body: string;
 }
+
+/** What the video export renders: off-screen frames + the local audio file. */
+export interface ExportRequest {
+  /** Frame size and rate of the exported video. */
+  width: number;
+  height: number;
+  fps: number;
+  /** Track in the local library (the audio is muxed from its file). */
+  trackId: string;
+  /** Track title, reused for the output file name. */
+  title: string;
+}
