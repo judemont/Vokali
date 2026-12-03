@@ -152,6 +152,8 @@
       </div>
     {/if}
   </div>
+
+  <a class="credit" href="https://jdm.coffee" target="_blank" rel="noreferrer noopener">created by JdM</a>
 </div>
 
 <style>
@@ -173,6 +175,25 @@
     gap: 2rem;
     padding: 3rem 1.5rem;
     width: min(560px, 90vw);
+  }
+
+  /* Discreet author credit, pinned to the corner of the screen. */
+  .credit {
+    position: absolute;
+    right: 1.2rem;
+    bottom: 0.9rem;
+    color: rgba(224, 224, 240, 0.4);
+    font-size: 0.62rem;
+    font-weight: 300;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    text-decoration: none;
+    text-shadow: 0 1px 6px rgba(5, 5, 8, 0.9);
+    transition: color 0.4s ease;
+  }
+
+  .credit:hover {
+    color: rgba(240, 171, 252, 0.9);
   }
 
   .wordmark {
