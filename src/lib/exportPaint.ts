@@ -3,12 +3,18 @@
  *
  * A faithful canvas reproduction of what Lyrics.svelte shows on screen: same
  * numbers (they come from the shared LyricsView), same sizes (the vw/vh/clamp
- * of the CSS, resolved for the export resolution), same glows (the CSS
- * drop-shadows become layered shadow passes), same entrance easing.
+ * of the CSS, resolved for the export resolution), same glows, same entrance
+ * easing.
  *
- * Differences are deliberate and invisible at 30 fps: letter-spacing
- * (0.005 em) is skipped, and the two CSS drop-shadows of chorus/slam are
- * merged into layered passes (canvas only draws one shadow at a time).
+ * The one deliberate difference is HOW it paints: a blurred text shadow
+ * costs the same as several plain glyph passes, and a 24 fps export cannot
+ * afford that per frame. So each word is baked ONCE per line into a sprite
+ * (its glows included), and every frame is nothing but transformed
+ * drawImage calls. Visually identical, an order of magnitude cheaper.
+ *
+ * Also invisible at export resolution: letter-spacing (0.005 em) is skipped,
+ * and the flash halo keeps its maximum blur radius while only its alpha
+ * follows the flash (the CSS grows the radius with the flash).
  */
 
 import type { LyricsMotionConfig } from './config';
@@ -21,12 +27,27 @@ const FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const REM = 16;
 /** Duration of the line entrance, in seconds (CSS `line-enter`). */
 const ENTER_SECONDS = 0.42;
+/** Baked sprites per line before the cache is dropped (a line has ~20). */
+const CACHE_LIMIT = 96;
 
-/** One glow under the text: color + blur radius, both in canvas pixels. */
 interface Glow {
   color: string;
   blur: number;
   dy: number;
+}
+
+/** A word baked with its glows, plus the white flash halo on the side. */
+interface WordSprite {
+  /** The word + its purple glows + the white text, ready to draw. */
+  body: HTMLCanvasElement;
+  /** The white flash halo alone (no text core), drawn under `body`. */
+  halo: HTMLCanvasElement | null;
+  /** Unscaled text width — the layout uses it. */
+  width: number;
+  /** Padding baked around the glyphs (room for the blurs). */
+  pad: number;
+  /** Y of the glyph center inside the sprite (drawImage aligns on it). */
+  midY: number;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -40,7 +61,7 @@ function easeOutQuintish(t: number): number {
 }
 
 function font(weight: number, px: number): string {
-  return String(weight) + " " + String(px) + "px " + FONT_STACK;
+  return String(weight) + ' ' + String(px) + 'px ' + FONT_STACK;
 }
 
 /** Base font size of the main line: clamp(2rem, 7vw, 5.2rem). */
@@ -53,39 +74,16 @@ function minSize(vwPx: number): number {
   return clamp(2.6 * vwPx, 1.15 * REM, 2.1 * REM);
 }
 
-/**
- * The pop of a word drop and the flash size burst, per mode — the same
- * numbers the Svelte overlay derives for its CSS variables.
- */
-function popAndFlashScale(mode: LyricMode, cfg: LyricsMotionConfig): [number, number] {
-  if (mode === 'slam') {
-    return [cfg.slam.pop, cfg.flash.scale];
-  }
-  if (mode === 'punch') {
-    return [cfg.punch.pop, cfg.flash.scale * 0.4];
-  }
-  return [cfg.flow.pop, 0];
-}
-
-/** The glows under the main text, per mode and chorus flag. */
-function glowsFor(mode: LyricMode, chorus: boolean, fontPx: number, fl: number, glowCfg: number): Glow[] {
-  const white: Glow = {
-    color: `rgba(255, 255, 255, ${Math.min(1, fl * glowCfg).toFixed(3)})`,
-    blur: fl * 0.45 * fontPx,
-    dy: 0
-  };
+/** The glows under the main text, per mode and chorus flag (same as the CSS). */
+function glowsFor(mode: LyricMode, chorus: boolean, fontPx: number): Glow[] {
   if (mode === 'slam') {
     return [
-      white,
       { color: 'rgba(192, 38, 211, 0.6)', blur: 40, dy: 4 },
       { color: 'rgba(124, 58, 237, 0.5)', blur: 90, dy: 0 }
     ];
   }
   if (mode === 'punch') {
-    return [
-      white,
-      { color: 'rgba(196, 181, 253, 0.35)', blur: 0.35 * fontPx, dy: 0 }
-    ];
+    return [{ color: 'rgba(196, 181, 253, 0.35)', blur: 0.35 * fontPx, dy: 0 }];
   }
   if (chorus) {
     return [
@@ -94,6 +92,111 @@ function glowsFor(mode: LyricMode, chorus: boolean, fontPx: number, fl: number, 
     ];
   }
   return [{ color: 'rgba(124, 58, 237, 0.55)', blur: 24, dy: 2 }];
+}
+
+/**
+ * The sprite cache: one entry per word of the current line. A blur costs the
+ * same as several glyph passes, so we pay it once per line instead of once
+ * per frame. The cache dies with the line (memory stays bounded).
+ */
+let cacheLine = -2;
+let cacheFontPx = 0;
+let cacheMode: LyricMode = 'flow';
+let cacheChorus = false;
+const cache = new Map<string, WordSprite>();
+
+/** Measures text without a live canvas: one shared scratch context. */
+let scratch: CanvasRenderingContext2D | null = null;
+function scratchCtx(): CanvasRenderingContext2D | null {
+  if (!scratch) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 8;
+    canvas.height = 8;
+    scratch = canvas.getContext('2d');
+  }
+  return scratch;
+}
+
+/** Bakes one word (glows + text) and its flash halo. */
+function bakeWord(word: string, fontPx: number, glows: readonly Glow[], flash: boolean): WordSprite {
+  const measure = scratchCtx();
+  const midY0 = 0;
+  if (!measure) {
+    return { body: document.createElement('canvas'), halo: null, width: 0, pad: 0, midY: midY0 };
+  }
+  const f = font(600, fontPx);
+  measure.font = f;
+  const width = Math.max(1, measure.measureText(word).width);
+  const maxBlur = glows.reduce((m, g) => Math.max(m, g.blur), 0);
+  const maxDy = glows.reduce((m, g) => Math.max(m, Math.abs(g.dy)), 0);
+  const pad = Math.ceil(maxBlur * 1.6 + maxDy + 4);
+  const midY = pad + fontPx * 0.7;
+
+  // Body: the glow passes paint under the final white glyphs (canvas draws
+  // one shadow at a time, so each glow is a colored pass the last white
+  // pass covers — only the blur survives).
+  const body = document.createElement('canvas');
+  body.width = Math.ceil(width) + pad * 2;
+  body.height = Math.ceil(fontPx * 1.4) + pad * 2;
+  const b = body.getContext('2d');
+  if (!b) {
+    return { body, halo: null, width, pad, midY };
+  }
+  b.font = f;
+  b.textAlign = 'left';
+  b.textBaseline = 'middle';
+  for (const g of glows) {
+    b.shadowColor = g.color;
+    b.shadowBlur = g.blur;
+    b.shadowOffsetY = g.dy;
+    b.fillStyle = g.color;
+    b.fillText(word, pad, midY);
+  }
+  b.shadowColor = 'transparent';
+  b.shadowBlur = 0;
+  b.shadowOffsetY = 0;
+  b.fillStyle = '#ffffff';
+  b.fillText(word, pad, midY);
+
+  // Halo: the white flash ring, WITHOUT the text core. Baked at the flash's
+  // maximum radius; per frame only its alpha follows the flash.
+  let halo: HTMLCanvasElement | null = null;
+  if (flash) {
+    halo = document.createElement('canvas');
+    halo.width = body.width;
+    halo.height = body.height;
+    const h = halo.getContext('2d');
+    if (h) {
+      h.font = f;
+      h.textAlign = 'left';
+      h.textBaseline = 'middle';
+      h.shadowColor = '#ffffff';
+      h.shadowBlur = 0.45 * fontPx;
+      h.fillStyle = '#ffffff';
+      h.fillText(word, pad, midY);
+      // Punch the core out: only the blurred ring remains.
+      h.globalCompositeOperation = 'destination-out';
+      h.shadowBlur = 0;
+      h.fillText(word, pad, midY);
+    }
+  }
+  return { body, halo, width, pad, midY };
+}
+
+/** The sprite of a word of the current line (baked on first use). */
+function wordSprite(
+  word: string,
+  fontPx: number,
+  mode: LyricMode,
+  chorus: boolean,
+  flash: boolean
+): WordSprite {
+  const baked = cache.get(word);
+  if (baked) {return baked;}
+  const sprite = bakeWord(word, fontPx, glowsFor(mode, chorus, fontPx), flash);
+  if (cache.size >= CACHE_LIMIT) {cache.clear();}
+  cache.set(word, sprite);
+  return sprite;
 }
 
 /**
@@ -113,20 +216,29 @@ export function drawLyricFrame(
   const vwPx = width / 100;
   const vhPx = height / 100;
   const mode = frame.mode;
-  const [pop, flashScale] = popAndFlashScale(mode, cfg);
-  const boost = frame.boost;
+  const chorus = frame.chorus;
+
+  // New line: the sprites of the previous one are useless (and heavy).
+  if (frame.lineIndex !== cacheLine) {
+    cache.clear();
+    cacheLine = frame.lineIndex;
+    cacheFontPx = 0;
+  }
 
   // ── size: the same fit math as the DOM overlay (measure, then clamp) ──
   const base = baseSize(vwPx);
-  ctx.font = font(600, base);
+  const boost = frame.boost;
+  const measure = scratchCtx();
+  if (!measure) {return;}
+  measure.font = font(600, base);
   let natural = 0;
   if (mode === 'slam') {
     // The size locks onto the widest word of the whole line.
     for (const word of frame.words) {
-      natural = Math.max(natural, ctx.measureText(word).width);
+      natural = Math.max(natural, measure.measureText(word).width);
     }
   } else {
-    natural = ctx.measureText(frame.slots.join(' ')).width;
+    natural = measure.measureText(frame.slots.join(' ')).width;
   }
   const headroom = mode === 'slam' ? 1 + Math.max(0, cfg.flash.scale) : 1;
   const offsetPx = cfg.flash.offset * cfg.flash.offsetX * vhPx;
@@ -137,7 +249,14 @@ export function drawLyricFrame(
       : 1;
   const fontPx = Math.max(minSize(vwPx), base * boost * fit);
   const lineH = fontPx * 1.14;
-  ctx.font = font(600, fontPx);
+  // A size or mood change invalidates the baked sprites (slam sizing moves
+  // between lines, boost changes with the energy — never mid-line).
+  if (fontPx !== cacheFontPx || mode !== cacheMode || chorus !== cacheChorus) {
+    cache.clear();
+    cacheFontPx = fontPx;
+    cacheMode = mode;
+    cacheChorus = chorus;
+  }
 
   // ── layout: main line + the small context line under it, both centered ──
   const subPx =
@@ -156,63 +275,103 @@ export function drawLyricFrame(
   const lift = 18 * (1 - enter); // translateY(18px → 0)
   const lineScale = 0.985 + 0.015 * enter;
 
-  // Word layout: measure once at the final size, then place left to right.
+  // Word layout: the sprites carry their own baked widths.
+  const sprites = frame.slots.map((word) =>
+    wordSprite(word, fontPx, mode, chorus, mode !== 'flow')
+  );
+  const [pop, flashScale] =
+    mode === 'slam'
+      ? [cfg.slam.pop, cfg.flash.scale]
+      : mode === 'punch'
+        ? [cfg.punch.pop, cfg.flash.scale * 0.4]
+        : [cfg.flow.pop, 0];
+  // The space between words, measured at the final size.
+  ctx.font = font(600, fontPx);
   const space = ctx.measureText(' ').width;
-  const widths = frame.slots.map((word) => ctx.measureText(word).width);
-  const total = widths.reduce((a, w) => a + w, 0) + space * Math.max(0, frame.slots.length - 1);
+  const total =
+    sprites.reduce((a, s) => a + s.width, 0) + space * Math.max(0, sprites.length - 1);
   let left = (width - total) / 2;
 
-  for (let k = 0; k < frame.slots.length; k++) {
-    const s = frame.states[k];
-    const vis = s ? s.vis : mode === 'punch' ? cfg.punch.ghost : cfg.flow.ghost;
-    const word = frame.slots[k];
-    const w = widths[k];
+  for (let k = 0; k < sprites.length; k++) {
+    const s = sprites[k];
+    const state = frame.states[k];
+    const vis = state ? state.vis : mode === 'punch' ? cfg.punch.ghost : cfg.flow.ghost;
+    const fl = state ? state.fl : 0;
 
     ctx.save();
     // Transform: entrance (whole line) then the word's own offset + pop.
-    const originX = left + w / 2;
-    const originY = centerY + 0.3 * lineH; // transform-origin: 50% 80%
+    // transform-origin: 50% 80% of the word box.
+    const originX = left + s.width / 2;
+    const originY = centerY + 0.3 * lineH;
     ctx.translate(originX, originY + lift);
     ctx.scale(lineScale, lineScale);
-    ctx.translate(s ? s.tx * vhPx : 0, s ? s.ty * vhPx : 0);
-    const sc = 1 + (s ? s.hit * pop + s.fl * flashScale : 0);
+    ctx.translate(state ? state.tx * vhPx : 0, state ? state.ty * vhPx : 0);
+    const sc = 1 + (state ? state.hit * pop + fl * flashScale : 0);
     ctx.scale(sc, sc);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
     ctx.globalAlpha = clamp(lineAlpha * vis, 0, 1);
-    // The glow passes paint under the final white glyph (canvas has a
-    // single shadow: each pass is a colored text + blur, the last white
-    // pass covers everything but the halo).
-    const fl = s ? s.fl : 0;
-    for (const glow of glowsFor(mode, frame.chorus, fontPx, fl, cfg.flash.glow)) {
-      ctx.shadowColor = glow.color;
-      ctx.shadowBlur = glow.blur;
-      ctx.shadowOffsetY = glow.dy;
-      ctx.fillStyle = glow.color;
-      ctx.fillText(word, -w / 2, -0.3 * lineH);
+    // Flash halo first (under the text), its alpha following the flash.
+    if (s.halo) {
+      ctx.globalAlpha = clamp(lineAlpha * vis * fl * cfg.flash.glow, 0, 1);
+      ctx.drawImage(s.halo, -s.width / 2 - s.pad, -0.3 * lineH - s.midY);
+      ctx.globalAlpha = clamp(lineAlpha * vis, 0, 1);
     }
-    ctx.shadowColor = 'transparent';
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(word, -w / 2, -0.3 * lineH);
+    ctx.drawImage(s.body, -s.width / 2 - s.pad, -0.3 * lineH - s.midY);
     ctx.restore();
 
-    left += w + space;
+    left += s.width + space;
   }
 
-  // ── the small context line ──
+  // ── the small context line (baked too: it carries a shadow) ──
   if (hasSub) {
-    ctx.save();
-    ctx.font = font(300, subPx);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.globalAlpha = mode === 'slam' ? 0.28 : 0.35;
-    ctx.shadowColor = 'rgba(5, 5, 8, 0.9)';
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 2;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(frame.subText, width / 2, topY + lineH + gap + subPx * 0.6);
-    ctx.restore();
+    const sub = bakeSub(frame.subText, subPx);
+    if (sub) {
+      ctx.save();
+      ctx.globalAlpha = mode === 'slam' ? 0.28 : 0.35;
+      ctx.drawImage(
+        sub.body,
+        width / 2 - sub.width / 2 - sub.pad,
+        topY + lineH + gap + subPx * 0.6 - sub.midY
+      );
+      ctx.restore();
+    }
   }
+}
+
+/** The context line baked once per line (keyed by text in the same cache). */
+interface SubSprite {
+  body: HTMLCanvasElement;
+  width: number;
+  pad: number;
+  midY: number;
+}
+
+function bakeSub(text: string, subPx: number): SubSprite | null {
+  const key = '\u0000sub\u0000' + text;
+  const baked = cache.get(key);
+  if (baked) {
+    return { body: baked.body, width: baked.width, pad: baked.pad, midY: baked.midY };
+  }
+  const measure = scratchCtx();
+  if (!measure) {return null;}
+  const f = font(300, subPx);
+  measure.font = f;
+  const width = Math.max(1, measure.measureText(text).width);
+  const pad = Math.ceil(12 * 1.6 + 2 + 4);
+  const midY = pad + subPx * 0.7;
+  const body = document.createElement('canvas');
+  body.width = Math.ceil(width) + pad * 2;
+  body.height = Math.ceil(subPx * 1.4) + pad * 2;
+  const b = body.getContext('2d');
+  if (!b) {return null;}
+  b.font = f;
+  b.textAlign = 'left';
+  b.textBaseline = 'middle';
+  b.shadowColor = 'rgba(5, 5, 8, 0.9)';
+  b.shadowBlur = 12;
+  b.shadowOffsetY = 2;
+  b.fillStyle = '#ffffff';
+  b.fillText(text, pad, midY);
+  if (cache.size >= CACHE_LIMIT) {cache.clear();}
+  cache.set(key, { body, halo: null, width, pad, midY });
+  return { body, width, pad, midY };
 }
