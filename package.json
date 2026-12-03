@@ -2,7 +2,8 @@
   "name": "vokali",
   "version": "3.0.0",
   "private": true,
-  "description": "Vokali — paste a YouTube link; the track is downloaded, analyzed in full, and painted as slow, flowing color with karaoke lyrics. Desktop app (Electron), no server.",
+  "description": "Vokali, Where music comes alive.",
+  "author": "JdM",
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -42,6 +43,8 @@
       ],
       "icon": "build/icon.png",
       "category": "AudioVideo"
-    }
+    },
+    "compression": "maximum",
+    "afterPack": "./scripts/trim-locales.cjs"
   }
 }
