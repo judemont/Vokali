@@ -75,6 +75,14 @@ pub fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// Open an external link in the user's default browser (author credit).
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::browser::open(&url))
+        .await
+        .map_err(|e| format!("open task failed: {e}"))?
+}
+
 /// Open the WebView inspector — development only (F12), no-op in release.
 #[tauri::command]
 pub fn open_devtools(window: tauri::WebviewWindow) {

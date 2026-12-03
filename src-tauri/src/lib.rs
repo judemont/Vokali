@@ -5,6 +5,7 @@
 //! the local library and sleep inhibition.
 
 mod awake;
+mod browser;
 mod commands;
 mod export;
 mod library;
@@ -49,6 +50,7 @@ pub fn run() {
             commands::self_update_supported,
             commands::quit,
             commands::open_devtools,
+            commands::open_url,
             commands::export_begin,
             commands::export_frame,
             commands::export_finish,

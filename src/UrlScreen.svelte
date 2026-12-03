@@ -9,6 +9,7 @@
    * Errors and progress stay calm: one line, never an alert.
    */
   import { fade } from 'svelte/transition';
+  import { openExternal } from './lib/ipc';
   import type { TrackMeta } from './lib/ipc-types';
 
   type ScreenPhase = 'input' | 'loading' | 'missing' | 'error';
@@ -153,7 +154,9 @@
     {/if}
   </div>
 
-  <a class="credit" href="https://jdm.coffee" target="_blank" rel="noreferrer noopener">created by JdM</a>
+  <button class="credit" type="button" onclick={() => { openExternal('https://jdm.coffee'); }}>
+    created by JdM
+  </button>
 </div>
 
 <style>
@@ -180,20 +183,30 @@
   /* Discreet author credit, pinned to the corner of the screen. */
   .credit {
     position: absolute;
+    background: none;
+    border: none;
+    padding: 0.4rem;
+    cursor: pointer;
     right: 1.2rem;
     bottom: 0.9rem;
     color: rgba(224, 224, 240, 0.4);
+    font-family: inherit;
     font-size: 0.62rem;
     font-weight: 300;
     letter-spacing: 0.22em;
     text-transform: uppercase;
-    text-decoration: none;
     text-shadow: 0 1px 6px rgba(5, 5, 8, 0.9);
     transition: color 0.4s ease;
   }
 
   .credit:hover {
     color: rgba(240, 171, 252, 0.9);
+  }
+
+  .credit:focus-visible {
+    outline: 1px solid rgba(240, 171, 252, 0.6);
+    outline-offset: 4px;
+    border-radius: 6px;
   }
 
   .wordmark {

@@ -83,6 +83,21 @@ export async function openDevtools(): Promise<void> {
 }
 
 /**
+ * Opens an external link in the system browser.
+ *
+ * The WebView cannot navigate to a foreign site (Tauri blocks it, and a popup
+ * would open empty), so the URL is handed to the desktop's own handler. In a
+ * plain tab (`npm run dev:web`) a normal new tab still works.
+ */
+export function openExternal(url: string): void {
+  if (isDesktop()) {
+    void invoke('open_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener');
+}
+
+/**
  * Can the app replace itself? True for the AppImage, false for a
  * `.deb` installed by the system (and outside desktop).
  */
