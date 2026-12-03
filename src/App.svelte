@@ -428,10 +428,11 @@
         title
       },
       CONFIG,
-      (p, framesPerSecond) => {
+      (p, secondsLeft) => {
         exportProgress = p;
-        // Remaining time from the measured rate; shown once it settles.
-        exportEta = p > 0.03 ? Math.max(0, (1 - p) / Math.max(0.1, framesPerSecond)) : null;
+        // Shown once the pace settles (the first frames are misleadingly
+        // fast — the encoder pipe is still empty).
+        exportEta = p > 0.03 ? secondsLeft : null;
       }
     );
     void exportRun.promise

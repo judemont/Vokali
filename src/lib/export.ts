@@ -106,7 +106,7 @@ function toJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
 export function startExport(
   job: ExportJob,
   cfg: Config,
-  onProgress: (p: number, framesPerSecond: number) => void
+  onProgress: (p: number, secondsLeft: number) => void
 ): ExportRun {
   let cancelled = false;
   const promise = run(job, cfg, onProgress, () => cancelled);
@@ -125,7 +125,7 @@ export function startExport(
 async function run(
   job: ExportJob,
   cfg: Config,
-  onProgress: (p: number, framesPerSecond: number) => void,
+  onProgress: (p: number, secondsLeft: number) => void,
   isCancelled: () => boolean
 ): Promise<string> {
   const { analysis, lyrics, motion, duration } = job;
@@ -203,8 +203,11 @@ async function run(
         batchBytes = 0;
       }
 
-      const elapsed = (performance.now() - startedAt) / 1000;
-      onProgress((i + 1) / frames, (i + 1) / Math.max(0.001, elapsed));
+      // Remaining wall time, from the pace measured since the start:
+      // frames left divided by the frames-per-second we are sustaining.
+      const elapsed = Math.max(0.001, (performance.now() - startedAt) / 1000);
+      const rate = (i + 1) / elapsed;
+      onProgress((i + 1) / frames, (frames - i - 1) / Math.max(0.1, rate));
       // Let the live UI breathe between frames.
       await yieldToUI();
     }
