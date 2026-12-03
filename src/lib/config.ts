@@ -430,10 +430,15 @@ export const CONFIG: Config = {
   },
 
   export: {
-    /* 1080p/30: sharp on a TV, encodes noticeably faster than 4K. */
-    width: 1920,
-    height: 1080,
+    /*
+     * 720p is the default on purpose: the JPEG encode of each frame
+     * dominates the export time, and it scales with the pixel count
+     * (1080p is 2.25x slower for a gain you only see on a big TV).
+     * Raise it to 1920x1080 here for maximum quality.
+     */
+    width: 1280,
+    height: 720,
     fps: 30,
-    quality: 0.92
+    quality: 0.85
   }
 };

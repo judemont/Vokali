@@ -14,6 +14,8 @@
     duration: number;
     /** Video export: null = idle, 0..1 = running. */
     exportProgress: number | null;
+    /** Seconds of export left (null while the rate settles). */
+    exportEta: number | null;
     onTogglePlay: () => void;
     onSeek: (fraction: number) => void;
     onExport: () => void;
@@ -27,6 +29,7 @@
     position,
     duration,
     exportProgress,
+    exportEta,
     onTogglePlay,
     onSeek,
     onExport,
@@ -67,7 +70,10 @@
       </button>
       <span class="title" title={title}>{title}</span>
       {#if exportProgress !== null}
-        <span class="exporting">exporting {Math.round(exportProgress * 100)}%</span>
+        <span class="exporting">
+          exporting {Math.round(exportProgress * 100)}%{#if exportEta !== null}
+            · {clock(exportEta)} left{/if}
+        </span>
       {/if}
       <!-- Download: renders the karaoke to a video file. While it runs, the
            same button cancels. -->

@@ -44,6 +44,8 @@
   let speed = $state('');
   /** Video export: null = idle, 0..1 while running (button in the transport). */
   let exportProgress = $state<number | null>(null);
+  /** Seconds of export left, from the measured frame rate (null = unknown). */
+  let exportEta = $state<number | null>(null);
   /** Short-lived message at the bottom (export saved / failed). */
   let exportToast = $state('');
 
@@ -415,6 +417,7 @@
       return;
     }
     exportProgress = 0;
+    exportEta = null;
     exportRun = startExport(
       {
         analysis,
@@ -425,8 +428,10 @@
         title
       },
       CONFIG,
-      (p) => {
+      (p, framesPerSecond) => {
         exportProgress = p;
+        // Remaining time from the measured rate; shown once it settles.
+        exportEta = p > 0.03 ? Math.max(0, (1 - p) / Math.max(0.1, framesPerSecond)) : null;
       }
     );
     void exportRun.promise
@@ -441,6 +446,7 @@
       .finally(() => {
         exportRun = null;
         exportProgress = null;
+        exportEta = null;
       });
   }
 
@@ -563,6 +569,7 @@
     {position}
     {duration}
     {exportProgress}
+    {exportEta}
     onTogglePlay={togglePlay}
     onSeek={seek}
     onExport={toggleExport}
