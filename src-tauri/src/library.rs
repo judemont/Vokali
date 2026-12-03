@@ -21,6 +21,17 @@ pub struct TrackMeta {
     pub added_at: u64,
     /// Absolute path of the audio file.
     pub file: String,
+    /// Artist, when the source knows it — YouTube Music does, a plain video
+    /// usually does not. Used to match lyrics; optional so older library
+    /// files (without the field) still load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    /// Album, same conditions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    /// Channel/uploader, a last-resort artist hint ("ImagineDragons").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploader: Option<String>,
 }
 
 fn meta_path(id: &str) -> PathBuf {

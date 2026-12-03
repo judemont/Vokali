@@ -227,14 +227,31 @@ function yamlScalar(raw: string): string {
 /* ── LRCLIB (public API, no key — queried by the backend) ──────────────────── */
 
 interface LrcTrack {
+  id?: number;
   trackName: string;
   artistName: string;
+  albumName?: string | null;
   duration: number | null;
   syncedLyrics: string | null;
   /** true if LRCLIB provides the word-by-word timing (lyricsfile field). */
   hasWordSync?: boolean;
   /** YAML with a start_ms per line and per word, when hasWordSync. */
   lyricsfile?: string | null;
+}
+
+/** What we know about the downloaded track, to match it against LRCLIB. */
+export interface LyricsQuery {
+  /** Raw download title: "Artist - Track (Official Video)", or just "Track". */
+  title: string;
+  /** Duration in seconds, read from the audio itself. */
+  duration: number;
+  /** Artist, when the source provides it — YouTube Music does, a plain
+   *  video usually does not. */
+  artist?: string;
+  /** Album, same conditions. */
+  album?: string;
+  /** Channel name, last-resort artist hint ("ImagineDragons"). */
+  uploader?: string;
 }
 
 /** Usual noise in YouTube titles, to strip before searching. */
@@ -309,11 +326,72 @@ function hasWordSync(entry: LrcTrack): boolean {
   return typeof entry.lyricsfile === 'string' && entry.lyricsfile.includes('start_ms:');
 }
 
+/** Lowercase alphanumerics only: "Imagine Dragons" and "ImagineDragons" match. */
+function normalizeText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** Artist name without its decorations: "Imagine Dragons - Topic" → "imaginedragons". */
+function normalizeArtist(value: string): string {
+  return normalizeText(value.replace(/[\s\-–—(]+(?:topic|vevo|official)\)?\s*$/i, ''));
+}
+
 /**
- * Best entry of a list: word-sync first (it is what makes the
- * karaoke quality), then duration proximity within the tolerance.
+ * 0..1 similarity between two names: equal, one containing the other, or
+ * falling back to shared words. "Believer" vs "Believer (Radio Edit)" is a
+ * containment, not a mismatch.
  */
-function pickBest(list: LrcTrack[], duration: number): LrcTrack | null {
+function similarity(a: string, b: string): number {
+  const na = normalizeText(a);
+  const nb = normalizeText(b);
+  if (na === '' || nb === '') {return 0;}
+  if (na === nb) {return 1;}
+  if (na.includes(nb) || nb.includes(na)) {return 0.85;}
+  const ta = new Set(a.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w !== ''));
+  const tb = new Set(b.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w !== ''));
+  if (ta.size === 0 || tb.size === 0) {return 0;}
+  let shared = 0;
+  for (const w of ta) {
+    if (tb.has(w)) {shared++;}
+  }
+  return shared / (ta.size + tb.size - shared);
+}
+
+/** Last timestamp of an LRC, in seconds (0 when there is none). */
+function lrcEnd(synced: string): number {
+  let last = 0;
+  for (const m of synced.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)) {
+    // Optional fraction group, read by slice: a missing group is just empty.
+    const fractionRaw = m.slice(3).join('');
+    const t =
+      Number(m[1]) * 60 +
+      Number(m[2]) +
+      (fractionRaw === '' ? 0 : Number(fractionRaw) / Math.pow(10, fractionRaw.length));
+    if (t > last) {last = t;}
+  }
+  return last;
+}
+
+/** What the pick is judged against. */
+interface LyricsWant {
+  track: string;
+  artist: string;
+  album: string;
+}
+
+/**
+ * Best entry of a list. An entry only competes when it is plausibly the same
+ * song: close enough in duration, same track name, and — when we know the
+ * artist — the same artist. Among those, word-sync wins (it is what makes
+ * the karaoke quality), then artist/title similarity, then duration.
+ *
+ * Without this, a search for a bare title ("Believer") returns twenty songs
+ * by twenty artists, and the closest duration with word-sync wins — which
+ * is how a cover ended up as the lyrics of the real track.
+ */
+function pickBest(list: LrcTrack[], duration: number, want: LyricsWant): LrcTrack | null {
+  const wantArtist = normalizeArtist(want.artist);
+  const wantAlbum = normalizeText(want.album);
   let best: LrcTrack | null = null;
   let bestScore = -Infinity;
   for (const entry of list) {
@@ -321,13 +399,40 @@ function pickBest(list: LrcTrack[], duration: number): LrcTrack | null {
     if (entry.duration === null) {continue;}
     const delta = Math.abs(entry.duration - duration);
     if (delta > DURATION_TOLERANCE_S) {continue;}
-    const score = (hasWordSync(entry) ? 1000 : 0) - delta;
+    // Lyrics that stop at 3 s into a 3-minute track are a joke entry
+    // ("*Rickrolling*"), not a synchronization: require real coverage.
+    const coverage = lrcEnd(entry.syncedLyrics) / Math.max(1, duration);
+    if (coverage < 0.5) {continue;}
+    const titleSim = similarity(entry.trackName, want.track);
+    if (titleSim < 0.5) {continue;} // a different song
+    let artistSim = 1; // artist unknown on our side: no opinion
+    if (wantArtist !== '') {
+      artistSim = similarity(normalizeArtist(entry.artistName), wantArtist);
+      if (artistSim < 0.6) {continue;} // a different artist
+    }
+    const albumBonus =
+      wantAlbum !== '' && normalizeText(entry.albumName ?? '') === wantAlbum ? 25 : 0;
+    const score =
+      (hasWordSync(entry) ? 1000 : 0) +
+      500 * artistSim +
+      100 * titleSim +
+      50 * coverage +
+      albumBonus -
+      delta;
     if (score > bestScore) {
       best = entry;
       bestScore = score;
     }
   }
   return best;
+}
+
+/** First defined, non-empty value of the list. */
+function firstNonEmpty(...values: (string | undefined)[]): string {
+  for (const v of values) {
+    if (v !== undefined && v.trim() !== '') {return v.trim();}
+  }
+  return '';
 }
 
 /** Encoded query fields, ignoring empty values. */
@@ -339,45 +444,77 @@ function query(params: Record<string, string>): string {
 }
 
 /**
- * Looks for synchronized lyrics on LRCLIB:
- *   1. exact match (/get) assisted by the duration — the most reliable;
- *   2. otherwise a free search (/search) and the synchronized entry closest
- *      in duration, to absorb version differences (radio edit, live…).
+ * Looks for synchronized lyrics on LRCLIB.
+ *
+ * The artist is the key: without it, /api/get refuses the request (400,
+ * artist_name is mandatory) and a free search for a bare title returns
+ * every song with that name — covers included. So the artist comes from
+ * the download metadata when there is one (YouTube Music), else from an
+ * "Artist - Track" title, else from the channel name.
+ *
+ * Three requests go out together and their results are merged:
+ *   1. /api/get with track + artist + duration (exact entry);
+ *   2. /api/search filtered by track_name + artist_name;
+ *   3. /api/search with a free "artist track" query, for the entries the
+ *      filtered search misses.
+ * pickBest then judges the candidates on title AND artist, not just duration.
  */
-export async function fetchLyrics(
-  title: string,
-  duration: number,
-  cfg: LyricsConfig
-): Promise<LyricsFetchResult> {
-  const { artist, track } = splitTitle(title);
+export async function fetchLyrics(q: LyricsQuery, cfg: LyricsConfig): Promise<LyricsFetchResult> {
+  const { artist: titleArtist, track } = splitTitle(q.title);
   if (track === '') {
     return { found: false, reason: 'no lyrics found for this track' };
   }
+  const artist = firstNonEmpty(q.artist, titleArtist, q.uploader);
+  const album = firstNonEmpty(q.album);
+  const duration = q.duration;
 
-  // Both requests go out together: the exact entry (assisted by the
-  // duration) and the free search. An exact match without word-sync
-  // must not block another entry of the same track that has one.
-  const [exactReply, searchReply] = await Promise.all([
-    lrclibGet(
-      `/api/get?${query({
-        track_name: track,
-        artist_name: artist,
-        duration: Math.round(duration).toString()
-      })}`
-    ),
-    lrclibSearch(`/api/search?${query({ q: artist !== '' ? `${artist} ${track}` : track })}`)
-  ]);
-  if (!exactReply.reachable && !searchReply.reachable) {
+  const requests: Promise<{ track: LrcTrack | null; list: LrcTrack[]; reachable: boolean }>[] = [];
+  if (artist !== '') {
+    // /api/get requires artist_name: only called when we have one.
+    requests.push(
+      lrclibGet(
+        `/api/get?${query({
+          track_name: track,
+          artist_name: artist,
+          duration: Math.round(duration).toString()
+        })}`
+      ).then((r) => ({ ...r, list: [] as LrcTrack[] }))
+    );
+    requests.push(
+      lrclibSearch(
+        `/api/search?${query({ track_name: track, artist_name: artist })}`
+      ).then((r) => ({ track: null, ...r }))
+    );
+  }
+  requests.push(
+    lrclibSearch(
+      `/api/search?${query({ q: artist !== '' ? `${artist} ${track}` : track })}`
+    ).then((r) => ({ track: null, ...r }))
+  );
+
+  const replies = await Promise.all(requests);
+  if (replies.every((r) => !r.reachable)) {
     return {
       found: false,
       reason: 'could not reach the lyrics service — check your connection'
     };
   }
-  const candidates = [
-    ...(exactReply.track !== null ? [exactReply.track] : []),
-    ...searchReply.list
-  ];
-  const found = pickBest(candidates, duration);
+
+  // Merge, deduplicated by LRCLIB id: the same song uploaded several times
+  // must not be judged twice. Entries without an id are kept aside.
+  const byId = new Map<number, LrcTrack>();
+  const withoutId: LrcTrack[] = [];
+  for (const reply of replies) {
+    const entries = reply.track !== null ? [reply.track, ...reply.list] : reply.list;
+    for (const entry of entries) {
+      if (entry.id !== undefined) {
+        byId.set(entry.id, entry);
+      } else {
+        withoutId.push(entry);
+      }
+    }
+  }
+  const found = pickBest([...byId.values(), ...withoutId], duration, { track, artist, album });
   if (found === null || typeof found.syncedLyrics !== 'string') {
     return { found: false, reason: 'no synchronized lyrics found for this track' };
   }

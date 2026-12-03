@@ -61,6 +61,20 @@ fn parse_progress_line(line: &str) -> Option<(f64, Option<String>)> {
     Some((percent / 100.0, speed))
 }
 
+/// An optional, non-empty string field of yt-dlp metadata.
+fn text_field(info: &serde_json::Value, key: &str) -> Option<String> {
+    info.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The first of `keys` that carries a usable value ("artist" before "creator").
+fn first_text(info: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| text_field(info, key))
+}
+
 /// Path of the file yt-dlp actually wrote.
 ///
 /// `requested_downloads[].filepath` is authoritative; `filename` is kept for
@@ -194,6 +208,11 @@ fn run(
         duration: info.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
         added_at: now_ms(),
         file,
+        // YouTube Music fills artist/album; a plain video usually only has
+        // the channel. All three are hints for matching lyrics.
+        artist: first_text(&info, &["artist", "creator"]),
+        album: text_field(&info, "album"),
+        uploader: first_text(&info, &["uploader", "channel"]),
     };
     library::write_meta(&meta)?;
     Ok(meta)
@@ -262,5 +281,43 @@ mod tests {
             "this video is age-restricted — try another link"
         );
         assert!(prettify_error("boom").starts_with("the download failed — boom"));
+    }
+
+    #[test]
+    fn reads_optional_metadata_fields() {
+        let music = serde_json::json!({
+            "title": "Believer",
+            "artist": "Imagine Dragons",
+            "album": "Evolve",
+            "uploader": "ImagineDragons",
+            "duration": 204
+        });
+        assert_eq!(
+            text_field(&music, "artist").as_deref(),
+            Some("Imagine Dragons")
+        );
+        assert_eq!(
+            first_text(&music, &["artist", "creator"]).as_deref(),
+            Some("Imagine Dragons")
+        );
+        assert_eq!(text_field(&music, "album").as_deref(), Some("Evolve"));
+        assert_eq!(
+            first_text(&music, &["uploader", "channel"]).as_deref(),
+            Some("ImagineDragons")
+        );
+
+        // A plain video: no artist, but a channel to fall back on.
+        let plain = serde_json::json!({ "title": "Imagine Dragons - Believer", "channel": "ImagineDragons" });
+        assert_eq!(first_text(&plain, &["artist", "creator"]), None);
+        assert_eq!(
+            first_text(&plain, &["uploader", "channel"]).as_deref(),
+            Some("ImagineDragons")
+        );
+
+        // Blank or absent fields are None, never "".
+        let blank = serde_json::json!({ "artist": "   ", "album": null });
+        assert_eq!(text_field(&blank, "artist"), None);
+        assert_eq!(text_field(&blank, "album"), None);
+        assert_eq!(text_field(&blank, "missing"), None);
     }
 }

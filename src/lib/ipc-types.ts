@@ -16,6 +16,12 @@ export interface TrackMeta {
   addedAt: number;
   /** Absolute path of the audio file. */
   file: string;
+  /** Artist, when the source knows it (YouTube Music). Lyrics matching only. */
+  artist?: string;
+  /** Album, same conditions. */
+  album?: string;
+  /** Channel name, last-resort artist hint. */
+  uploader?: string;
 }
 
 /** Current step during a download. */

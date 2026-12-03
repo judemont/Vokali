@@ -21,6 +21,8 @@
   let progress = $state<number | null>(null);
   let errorMsg = $state('');
   let title = $state('');
+  /** Metadata of the track being prepared, for the lyrics lookup. */
+  let currentMeta = $state<TrackMeta | null>(null);
   let playing = $state(false);
   let position = $state(0);
   let duration = $state(0);
@@ -78,6 +80,7 @@
     pendingBuffer = null;
     pendingAnalysis = null;
     currentAnalysis = null;
+    currentMeta = null;
     activeLyrics = null;
     activeMotion = [];
     // No track in memory: the transport bar must not keep anything.
@@ -199,6 +202,7 @@
    * offline analysis, lyrics, then playback.
    */
   async function prepareTrack(meta: TrackMeta): Promise<void> {
+    currentMeta = meta;
     title = meta.title;
     phase = 'decoding';
     status = 'decoding audio';
@@ -241,7 +245,16 @@
     phase = 'lyrics';
     status = 'fetching lyrics';
     progress = null;
-    const lyricsResult = await fetchLyrics(title, buffer.duration, CONFIG.lyrics);
+    const lyricsResult = await fetchLyrics(
+      {
+        title,
+        duration: buffer.duration,
+        artist: currentMeta?.artist,
+        album: currentMeta?.album,
+        uploader: currentMeta?.uploader
+      },
+      CONFIG.lyrics
+    );
     pendingBuffer = buffer;
     pendingAnalysis = analysis;
 
