@@ -6,9 +6,10 @@
   import { analyzeTrack, sampleCurve, type TrackAnalysis } from './lib/analysis';
   import { DemoAttract } from './lib/demo';
   import { VisualEngine } from './lib/engine';
-  import { fetchLyrics, type Lyrics } from './lib/lyrics';
+  import { fetchLyrics, type Lyrics, type LyricsDebug } from './lib/lyrics';
   import { buildMotion, type LineMotion } from './lib/motion';
   import { Player, createAudioContext } from './lib/player';
+  import DebugPanel from './DebugPanel.svelte';
   import LyricsOverlay from './Lyrics.svelte';
   import Transport from './Transport.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
@@ -23,6 +24,9 @@
   let title = $state('');
   /** Metadata of the track being prepared, for the lyrics lookup. */
   let currentMeta = $state<TrackMeta | null>(null);
+  /** Debug overlay (F8) and the lyrics lookup it shows. */
+  let debugVisible = $state(false);
+  let lyricsDebug = $state<LyricsDebug | null>(null);
   let playing = $state(false);
   let position = $state(0);
   let duration = $state(0);
@@ -81,6 +85,8 @@
     pendingAnalysis = null;
     currentAnalysis = null;
     currentMeta = null;
+    lyricsDebug = null;
+    debugVisible = false;
     activeLyrics = null;
     activeMotion = [];
     // No track in memory: the transport bar must not keep anything.
@@ -257,13 +263,16 @@
     );
     pendingBuffer = buffer;
     pendingAnalysis = analysis;
+    lyricsDebug = lyricsResult.debug ?? null;
 
     if (lyricsResult.found && lyricsResult.lyrics) {
       beginPlayback(lyricsResult.lyrics);
     } else {
-      // No lyrics: we block and ask (product choice).
+      // No lyrics: we block and ask (product choice). The debug panel opens
+      // by itself here: this is exactly the moment it is useful.
       errorMsg = lyricsResult.reason ?? 'no lyrics found for this track';
       phase = 'missing';
+      debugVisible = true;
       startDemo();
     }
   }
@@ -412,6 +421,12 @@
         void openDevtools();
         return;
       }
+      if (e.key === 'F8') {
+        // Debug overlay: word-sync? which LRCLIB entry won?
+        e.preventDefault();
+        debugVisible = !debugVisible;
+        return;
+      }
       if (e.key === 'Escape') {
         // Escape = immediate stop and back to the home screen (to change track).
         // Valid during playback, on the "no lyrics" screen and on error.
@@ -486,6 +501,14 @@
 
 <!-- Update: discreet, on the home screen only. -->
 <UpdateNotice visible={phase === 'input' || phase === 'missing' || phase === 'error'} />
+<DebugPanel
+  visible={debugVisible}
+  phase={phase}
+  {title}
+  meta={currentMeta}
+  debug={lyricsDebug}
+  lyrics={activeLyrics}
+/>
 
 <!-- End-of-track fade: the black rises, then the home screen comes back. -->
 <div

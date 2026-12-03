@@ -38,11 +38,36 @@ export interface Lyrics {
   lines: LyricLine[];
 }
 
+/** Which LRCLIB entry was picked, and how good the match is (debug panel, F8). */
+export interface LyricsMatchInfo {
+  entryId?: number;
+  trackName: string;
+  artistName: string;
+  albumName?: string | null;
+  entryDuration: number | null;
+  /** The entry carries a word-by-word timing (lyricsfile YAML). */
+  wordSync: boolean;
+  /** Last LRC timestamp over the track duration, 0..1. */
+  coverage: number;
+}
+
+/** Everything the debug panel needs to judge a lyrics lookup. */
+export interface LyricsDebug {
+  /** What we searched for. */
+  wanted: { track: string; artist: string; album: string; duration: number };
+  /** How many LRCLIB entries were judged. */
+  candidates: number;
+  /** The entry that won, when one did. */
+  match?: LyricsMatchInfo;
+}
+
 export interface LyricsFetchResult {
   found: boolean;
   /** Calm sentence when found = false. */
   reason?: string;
   lyrics?: Lyrics;
+  /** Debug details about the lookup (shown with F8). */
+  debug?: LyricsDebug;
 }
 
 /** An LRC line: [mm:ss.xx] (several tags possible) then the text. */
@@ -321,9 +346,14 @@ function isLrcTrack(value: unknown): value is LrcTrack {
   return typeof v.trackName === 'string' && typeof v.artistName === 'string';
 }
 
-/** Do we have a usable word-sync (YAML with a start_ms per word)? */
+/**
+ * Word-by-word timing. The official `hasWordSync` flag first; failing that, a
+ * `words:` list in the lyricsfile YAML. (`start_ms:` alone is NOT enough: it
+ * also appears on every line of a line-level sync.)
+ */
 function hasWordSync(entry: LrcTrack): boolean {
-  return typeof entry.lyricsfile === 'string' && entry.lyricsfile.includes('start_ms:');
+  if (typeof entry.hasWordSync === 'boolean') {return entry.hasWordSync;}
+  return typeof entry.lyricsfile === 'string' && entry.lyricsfile.includes('words:');
 }
 
 /** Lowercase alphanumerics only: "Imagine Dragons" and "ImagineDragons" match. */
@@ -467,6 +497,11 @@ export async function fetchLyrics(q: LyricsQuery, cfg: LyricsConfig): Promise<Ly
   const artist = firstNonEmpty(q.artist, titleArtist, q.uploader);
   const album = firstNonEmpty(q.album);
   const duration = q.duration;
+  // Everything the debug panel (F8) shows about this lookup.
+  const debug: LyricsDebug = {
+    wanted: { track, artist, album, duration },
+    candidates: 0
+  };
 
   const requests: Promise<{ track: LrcTrack | null; list: LrcTrack[]; reachable: boolean }>[] = [];
   if (artist !== '') {
@@ -496,7 +531,8 @@ export async function fetchLyrics(q: LyricsQuery, cfg: LyricsConfig): Promise<Ly
   if (replies.every((r) => !r.reachable)) {
     return {
       found: false,
-      reason: 'could not reach the lyrics service — check your connection'
+      reason: 'could not reach the lyrics service — check your connection',
+      debug
     };
   }
 
@@ -514,10 +550,21 @@ export async function fetchLyrics(q: LyricsQuery, cfg: LyricsConfig): Promise<Ly
       }
     }
   }
-  const found = pickBest([...byId.values(), ...withoutId], duration, { track, artist, album });
+  const candidates = [...byId.values(), ...withoutId];
+  debug.candidates = candidates.length;
+  const found = pickBest(candidates, duration, { track, artist, album });
   if (found === null || typeof found.syncedLyrics !== 'string') {
-    return { found: false, reason: 'no synchronized lyrics found for this track' };
+    return { found: false, reason: 'no synchronized lyrics found for this track', debug };
   }
+  debug.match = {
+    entryId: found.id,
+    trackName: found.trackName,
+    artistName: found.artistName,
+    albumName: found.albumName ?? null,
+    entryDuration: found.duration,
+    wordSync: hasWordSync(found),
+    coverage: lrcEnd(found.syncedLyrics) / Math.max(1, duration)
+  };
 
   // LRCLIB word-sync when it exists (lyricsfile YAML), otherwise line-by-line LRC.
   const lines =
@@ -525,8 +572,8 @@ export async function fetchLyrics(q: LyricsQuery, cfg: LyricsConfig): Promise<Ly
       ? parseLyricsFile(found.lyricsfile, duration)
       : null) ?? parseLrc(found.syncedLyrics, duration);
   if (lines.length === 0) {
-    return { found: false, reason: 'the lyrics found are not synchronized' };
+    return { found: false, reason: 'the lyrics found are not synchronized', debug };
   }
   detectChorus(lines, cfg);
-  return { found: true, lyrics: { lines } };
+  return { found: true, lyrics: { lines }, debug };
 }
