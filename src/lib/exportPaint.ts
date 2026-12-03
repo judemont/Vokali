@@ -105,6 +105,10 @@ let cacheMode: LyricMode = 'flow';
 let cacheChorus = false;
 const cache = new Map<string, WordSprite>();
 
+/** Either 2D context: the export paints on an OffscreenCanvas, the sprites on
+ * a detached element — both expose the same drawing API. */
+type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
 /** Measures text without a live canvas: one shared scratch context. */
 let scratch: CanvasRenderingContext2D | null = null;
 function scratchCtx(): CanvasRenderingContext2D | null {
@@ -204,7 +208,7 @@ function wordSprite(
  * shared LyricsView at (audio time − sync offset), exactly like the screen.
  */
 export function drawLyricFrame(
-  ctx: CanvasRenderingContext2D,
+  ctx: Context2D,
   frame: LyricFrame,
   width: number,
   height: number,
