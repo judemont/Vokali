@@ -1,9 +1,17 @@
 /**
- * Screen Wake Lock API wrapper with graceful fallback.
- * Keeps a TV from going to sleep while the visualizer runs.
- * The API is optional everywhere: if it is missing or refused (insecure
- * context, battery saver, unsupported browser), the piece simply runs on.
+ * Empêche l'écran de s'éteindre pendant la lecture.
+ *
+ * Deux chemins, dans cet ordre :
+ *   1. la Screen Wake Lock API du navigateur, quand le WebView l'expose
+ *      (WebView2 sur Windows, Safari/WebKit récents) ;
+ *   2. sinon, l'inhibition système du backend Rust (`systemd-inhibit` sur
+ *      Linux, `caffeinate` sur macOS) — indispensable sous WebKitGTK, qui
+ *      n'implémente pas l'API.
+ *
+ * Aucun des deux n'étant garanti, tout échec est silencieux : l'œuvre continue.
  */
+
+import { setKeepAwake } from './ipc';
 
 interface WakeLockSentinelLike {
   readonly released: boolean;
@@ -19,20 +27,30 @@ type NavigatorWithWakeLock = Navigator & { wakeLock?: WakeLockLike };
 
 export class WakeLockController {
   private sentinel: WakeLockSentinelLike | null = null;
+  private native = false;
 
   /** Request (or re-request) the screen lock. Never throws. */
   async acquire(): Promise<void> {
     try {
       const nav = navigator as NavigatorWithWakeLock;
-      if (!nav.wakeLock) return;
-      const sentinel = await nav.wakeLock.request('screen');
-      sentinel.addEventListener('release', () => {
-        if (this.sentinel === sentinel) this.sentinel = null;
-      });
-      this.sentinel = sentinel;
+      if (nav.wakeLock) {
+        const sentinel = await nav.wakeLock.request('screen');
+        sentinel.addEventListener('release', () => {
+          if (this.sentinel === sentinel) this.sentinel = null;
+        });
+        this.sentinel = sentinel;
+        return;
+      }
     } catch {
-      // Denied, unsupported or insecure context — run without the lock.
+      // Refusée ou contexte non sécurisé : on tente la voie système.
       this.sentinel = null;
+    }
+    if (this.native) return;
+    try {
+      await setKeepAwake(true);
+      this.native = true;
+    } catch {
+      this.native = false;
     }
   }
 
@@ -43,7 +61,15 @@ export class WakeLockController {
     try {
       await sentinel?.release();
     } catch {
-      // Already released by the browser (tab hidden, device locked) — fine.
+      // Déjà relâchée par le navigateur (onglet caché, appareil verrouillé).
+    }
+    if (this.native) {
+      this.native = false;
+      try {
+        await setKeepAwake(false);
+      } catch {
+        // Backend absent (build web seul) : rien à relâcher.
+      }
     }
   }
 }

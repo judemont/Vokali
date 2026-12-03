@@ -1,9 +1,9 @@
 /**
- * Types partagés entre le main Electron et le renderer (Svelte).
+ * Contrat IPC entre le backend Rust (`src-tauri/src/library.rs`,
+ * `ytdlp.rs`) et le renderer Svelte.
  *
- * Fichier volontairement sans aucun import : il doit rester utilisable des
- * deux côtés (esbuild CJS pour electron/, Vite ES pour src/) sans tirer de
- * dépendances. C'est le contrat IPC de l'app, en un seul endroit.
+ * Fichier sans aucun import : il reste utilisable partout (Vite ES côté web,
+ * svelte-check côté tests) sans tirer de dépendance.
  */
 
 /** Une piste de la bibliothèque locale (un fichier audio + sa méta). */
@@ -21,7 +21,7 @@ export interface TrackMeta {
 /** Étape en cours pendant un téléchargement. */
 export type ProgressStage = 'ytdlp' | 'audio';
 
-/** Progression poussée du main vers le renderer. */
+/** Progression poussée du backend vers le renderer. */
 export interface DownloadProgress {
   stage: ProgressStage;
   /** 0..1, null quand inconnu (préparation…). */
@@ -30,23 +30,17 @@ export interface DownloadProgress {
   speed?: string;
 }
 
-/** État du téléchargeur yt-dlp vu du main. */
+/** État du téléchargeur yt-dlp vu du backend. */
 export interface YtdlpStatus {
   ready: boolean;
   path: string;
-  /** true = binaire installé par l'app dans userData. */
+  /** true = binaire installé par l'app dans son dossier de données. */
   managed: boolean;
   version: string;
 }
 
-/** API exposée par le preload sur window.vokali. */
-export interface VokaliApi {
-  platform: NodeJS.Platform;
-  downloadTrack(url: string): Promise<TrackMeta>;
-  readTrack(id: string): Promise<Uint8Array>;
-  listLibrary(): Promise<TrackMeta[]>;
-  deleteTrack(id: string): Promise<TrackMeta[]>;
-  ytdlpStatus(): Promise<YtdlpStatus>;
-  onDownloadProgress(cb: (p: DownloadProgress) => void): () => void;
-  onFocusInput(cb: () => void): () => void;
+/** Réponse HTTP brute du backend (paroles LRCLIB : pas de CORS dans le WebView). */
+export interface HttpReply {
+  status: number;
+  body: string;
 }

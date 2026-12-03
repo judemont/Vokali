@@ -2,49 +2,27 @@
   "name": "vokali",
   "version": "3.0.0",
   "private": true,
-  "description": "Vokali, Where music comes alive.",
-  "author": "JdM",
+  "description": "Vokali — bring your music to life.",
   "type": "module",
-  "main": "dist-electron/main.cjs",
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "build": "vite build && node scripts/build-electron.mjs",
-    "start": "electron .",
-    "selftest": "electron . --selftest",
-    "package": "npm run build && electron-builder --linux AppImage",
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "build": "vite build",
+    "package": "node scripts/package.mjs",
+    "tauri": "tauri",
+    "selftest": "cargo run --manifest-path src-tauri/Cargo.toml -- --selftest",
     "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^26.6.11",
-    "electron": "^33.3.0",
-    "electron-builder": "^25.1.8",
-    "esbuild": "^0.24.2",
     "svelte": "^5.19.0",
     "svelte-check": "^4.1.4",
     "typescript": "^5.7.3",
     "vite": "^6.0.11"
-  },
-  "build": {
-    "appId": "coffee.jdm.vokali",
-    "productName": "Vokali",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**",
-      "dist-electron/**",
-      "package.json",
-      "build/icon.png"
-    ],
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "icon": "build/icon.png",
-      "category": "AudioVideo"
-    },
-    "compression": "maximum",
-    "afterPack": "./scripts/trim-locales.cjs"
   }
 }

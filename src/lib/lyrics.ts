@@ -16,6 +16,7 @@
  */
 
 import type { LyricsConfig } from './config';
+import { lyricsRequest } from './ipc';
 
 export interface LyricLine {
   /** Début de la ligne, secondes dans la piste. */
@@ -218,10 +219,7 @@ function yamlScalar(raw: string): string {
   return (hash >= 0 ? v.slice(0, hash) : v).trim();
 }
 
-/* ── LRCLIB (API publique, CORS ouvert) ─────────────────────────────────────── */
-
-/** Base de l'API LRCLIB — publique, sans clé, CORS `*` (fetch direct OK). */
-const LRCLIB_API = 'https://lrclib.net/api';
+/* ── LRCLIB (API publique, sans clé — requêtée par le backend) ─────────────── */
 
 interface LrcTrack {
   trackName: string;
@@ -256,32 +254,43 @@ export function splitTitle(raw: string): { artist: string; track: string } {
 /** Écart de durée toléré entre la piste et l'entrée LRCLIB (secondes). */
 const DURATION_TOLERANCE_S = 12;
 
-/** GET JSON sur LRCLIB avec un User-Agent propre, ou null si indisponible. */
-async function lrclibFetch(path: string): Promise<unknown | null> {
+/**
+ * GET JSON sur LRCLIB — via le backend Rust (`lyrics_request`).
+ *
+ * Le WebView ne fait aucun appel cross-origin : sous WebKitGTK une requête
+ * depuis le protocole `tauri://` échoue silencieusement (CORS, en-tête
+ * `User-Agent` interdit), ce qui faisait croire qu'aucun titre n'avait de
+ * paroles. `reachable` distingue une panne réseau d'une piste absente du
+ * service (404).
+ */
+interface LrcReply {
+  reachable: boolean;
+  body: unknown | null;
+}
+
+async function lrclibFetch(path: string): Promise<LrcReply> {
   try {
-    const res = await fetch(LRCLIB_API + path, {
-      headers: {
-        // LRCLIB demande un User-Agent descriptif (état de l'API public).
-        'User-Agent': 'Vokali/3.0 (desktop music visualizer; https://github.com/jdm/vokali)'
-      }
-    });
-    if (!res.ok) return null;
-    return await res.json();
+    const reply = await lyricsRequest(path);
+    if (reply.status < 200 || reply.status >= 300) return { reachable: true, body: null };
+    return { reachable: true, body: JSON.parse(reply.body) as unknown };
   } catch {
-    return null;
+    return { reachable: false, body: null };
   }
 }
 
-/** /get : une entrée, ou null. */
-async function lrclibGet(path: string): Promise<LrcTrack | null> {
-  const data = await lrclibFetch(path);
-  return isLrcTrack(data) ? data : null;
+/** /api/get : une entrée, ou null. */
+async function lrclibGet(path: string): Promise<{ track: LrcTrack | null; reachable: boolean }> {
+  const reply = await lrclibFetch(path);
+  return { track: isLrcTrack(reply.body) ? reply.body : null, reachable: reply.reachable };
 }
 
-/** /search : une liste, éventuellement vide. */
-async function lrclibSearch(path: string): Promise<LrcTrack[]> {
-  const data = await lrclibFetch(path);
-  return Array.isArray(data) ? data.filter(isLrcTrack) : [];
+/** /api/search : une liste, éventuellement vide. */
+async function lrclibSearch(path: string): Promise<{ list: LrcTrack[]; reachable: boolean }> {
+  const reply = await lrclibFetch(path);
+  return {
+    list: Array.isArray(reply.body) ? reply.body.filter(isLrcTrack) : [],
+    reachable: reply.reachable
+  };
 }
 
 function isLrcTrack(value: unknown): value is LrcTrack {
@@ -340,21 +349,29 @@ export async function fetchLyrics(
     return { found: false, reason: 'no lyrics found for this track' };
   }
 
-  // 1. Correspondance exacte.
-  const exact = await lrclibGet(
-    `/get?${query({
-      track_name: track,
-      artist_name: artist,
-      duration: Math.round(duration).toString()
-    })}`
-  );
-  // 2. Recherche libre, en plus de la correspondance exacte : une autre
-  //    entrée de la même piste peut avoir le word-sync que l'entrée exacte
-  //    n'a pas (radio edit, réédition…).
-  const searched = await lrclibSearch(
-    `/search?${query({ q: artist !== '' ? `${artist} ${track}` : track })}`
-  );
-  const candidates = [...(exact !== null ? [exact] : []), ...searched];
+  // Les deux requêtes partent ensemble : l'entrée exacte (assistée par la
+  // durée) et la recherche libre. Une correspondance exacte sans word-sync
+  // ne doit pas bloquer une autre entrée de la même piste qui en a un.
+  const [exactReply, searchReply] = await Promise.all([
+    lrclibGet(
+      `/api/get?${query({
+        track_name: track,
+        artist_name: artist,
+        duration: Math.round(duration).toString()
+      })}`
+    ),
+    lrclibSearch(`/api/search?${query({ q: artist !== '' ? `${artist} ${track}` : track })}`)
+  ]);
+  if (!exactReply.reachable && !searchReply.reachable) {
+    return {
+      found: false,
+      reason: 'could not reach the lyrics service — check your connection'
+    };
+  }
+  const candidates = [
+    ...(exactReply.track !== null ? [exactReply.track] : []),
+    ...searchReply.list
+  ];
   const found = pickBest(candidates, duration);
   if (found === null || typeof found.syncedLyrics !== 'string') {
     return { found: false, reason: 'no synchronized lyrics found for this track' };

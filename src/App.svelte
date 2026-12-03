@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { deleteTrack, downloadTrack, listLibrary, onDownloadProgress, onFocusInput, readTrack } from './lib/ipc';
+  import { deleteTrack, downloadTrack, listLibrary, onDownloadProgress, openDevtools, quitApp, readTrack } from './lib/ipc';
   import type { TrackMeta } from './lib/ipc-types';
   import { CONFIG } from './lib/config';
   import { analyzeTrack, sampleCurve, type TrackAnalysis } from './lib/analysis';
@@ -79,6 +79,9 @@
     currentAnalysis = null;
     activeLyrics = null;
     activeMotion = [];
+    // Aucune piste en mémoire : la barre de lecture ne doit rien garder.
+    position = 0;
+    duration = 0;
   }
 
   /** Starts the actual playback of the prepared track (with or without lyrics). */
@@ -91,6 +94,12 @@
     currentAnalysis = pendingAnalysis;
     player = new Player(audioCtx, pendingBuffer, CONFIG.playback.loop);
     player.onEnded = endOfTrack;
+    // Source de vérité de la barre de lecture : le buffer réellement joué.
+    // (La relecture depuis la bibliothèque ne passe pas par prepareTrack, qui
+    // était jusqu'ici le seul endroit où `duration` était renseignée — d'où
+    // une barre figée à 0 % sur les morceaux rejoués.)
+    duration = player.duration;
+    position = 0;
     engine = new VisualEngine(
       canvas,
       pendingAnalysis,
@@ -197,7 +206,6 @@
     audioCtx = new AudioCtor();
     const bytes = await readTrack(meta.id);
     const buffer = await decodeBytes(bytes);
-    duration = buffer.duration;
 
     // Analyse complète de la piste (hors ligne).
     phase = 'analyzing';
@@ -214,18 +222,17 @@
   }
 
   /** Décodage audio avec un message d'erreur qui garde son sens. */
-  async function decodeBytes(bytes: Uint8Array): Promise<AudioBuffer> {
+  async function decodeBytes(bytes: ArrayBuffer): Promise<AudioBuffer> {
     if (!audioCtx) {
       const AudioCtor = window.AudioContext;
       if (!AudioCtor) throw new Error('Web Audio is not supported in this browser');
       audioCtx = new AudioCtor();
     }
-    // Copie exacte : le buffer reçu vient d'un Buffer Node (parfois partagé),
-    // decodeAudioData veut un ArrayBuffer pile à la taille du fichier.
-    const exact = new Uint8Array(bytes.length);
-    exact.set(bytes);
+    // Copie exacte : le buffer arrive par transfert IPC et doit être un
+    // ArrayBuffer pile à la taille du fichier pour decodeAudioData.
+    const exact = bytes.slice(0);
     try {
-      return await audioCtx.decodeAudioData(exact.buffer);
+      return await audioCtx.decodeAudioData(exact);
     } catch {
       throw new Error('the downloaded audio could not be decoded — update the app and retry');
     }
@@ -369,14 +376,34 @@
     startDemo();
     // Bibliothèque locale : elle remplit l'accueil (re-écoute instantanée).
     void refreshLibrary();
-    // Ctrl+N depuis le menu de l'app : ramener l'écran d'accueil.
-    const stopFocus = onFocusInput(() => {
-      if (phase === 'playing' || phase === 'missing' || phase === 'error') newTrack();
-    });
     const onPointerMove = (): void => {
       if (phase === 'playing') pokeUI();
     };
     const onKey = (e: KeyboardEvent): void => {
+      // Raccourcis applicatifs : l'app n'a plus de barre de menu native, tout
+      // est capté ici pour rester cohérent d'une plateforme à l'autre.
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key === 'n' || e.key === 'N')) {
+        e.preventDefault();
+        // Ctrl+N = revenir au lien, quel que soit l'écran bloquant.
+        if (phase === 'playing' || phase === 'missing' || phase === 'error') newTrack();
+        return;
+      }
+      if (mod && (e.key === 'q' || e.key === 'Q')) {
+        e.preventDefault();
+        void quitApp();
+        return;
+      }
+      if (mod && (e.key === 'r' || e.key === 'R')) {
+        e.preventDefault();
+        window.location.reload();
+        return;
+      }
+      if (e.key === 'F12') {
+        e.preventDefault();
+        void openDevtools();
+        return;
+      }
       if (e.key === 'Escape') {
         // Échap = arrêt immédiat et retour à l'accueil (pour changer de morceau).
         // Valable pendant la lecture, sur l'écran « sans paroles » et en erreur.
@@ -394,7 +421,6 @@
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('keydown', onKey);
     return () => {
-      stopFocus();
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('keydown', onKey);
       teardown();
