@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The transport: the only visible UI while playing. A title, play/pause,
-   * a seekable progress line, a new-track action and fullscreen. It fades
-   * away after a few idle seconds so the art owns the screen.
+   * a seekable progress line and a new-track action. It fades away after a
+   * few idle seconds so the art owns the screen.
    */
   import { fade } from 'svelte/transition';
 
@@ -15,10 +15,9 @@
     onTogglePlay: () => void;
     onSeek: (fraction: number) => void;
     onNewTrack: () => void;
-    onFullscreen: () => void;
   }
 
-  let { visible, title, playing, position, duration, onTogglePlay, onSeek, onNewTrack, onFullscreen }: Props =
+  let { visible, title, playing, position, duration, onTogglePlay, onSeek, onNewTrack }: Props =
     $props();
 
   function seekFromEvent(e: MouseEvent): void {
@@ -54,16 +53,6 @@
             stroke-width="1.2"
           />
           <path d="M11 1 v3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
-        </svg>
-      </button>
-      <button class="icon" onclick={onFullscreen} aria-label="Fullscreen">
-        <svg viewBox="0 0 12 12" width="12" height="12">
-          <path
-            d="M1 4 V1 h3 M8 1 h3 v3 M11 8 v3 h-3 M4 11 h-3 v-3"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.2"
-          />
         </svg>
       </button>
     </div>

@@ -98,7 +98,8 @@ function sendProgress(progress: DownloadProgress): void {
 
 /**
  * Barre masquée (autoHideMenuBar) mais raccourcis actifs : Ctrl+N nouvelle
- * piste, Ctrl+Q quitter, F11 plein écran. Le renderer reçoit ui:focus-input.
+ * piste, Ctrl+Q quitter. L'app est plein écran par défaut et n'a pas de mode
+ * fenêtré : aucun raccourci de bascule. Le renderer reçoit ui:focus-input.
  */
 function buildMenu(): void {
   Menu.setApplicationMenu(
@@ -117,12 +118,7 @@ function buildMenu(): void {
       },
       {
         label: 'View',
-        submenu: [
-          { role: 'reload' },
-          { role: 'toggleDevTools' },
-          { type: 'separator' },
-          { role: 'togglefullscreen' }
-        ]
+        submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }]
       }
     ])
   );
@@ -138,7 +134,7 @@ async function createWindow(): Promise<void> {
     minWidth: 960,
     minHeight: 600,
     // L'app s'ouvre directement en plein écran : c'est un visualiseur de fête,
-    // pas une fenêtre de bureau. F11 permet de sortir quand même.
+    // pas une fenêtre de bureau. Elle reste plein écran (aucune bascule).
     fullscreen: true,
     fullscreenable: true,
     backgroundColor: '#050508', // jamais de flash blanc au démarrage

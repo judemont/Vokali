@@ -69,7 +69,7 @@ src/
 ├── App.svelte       # phases: input → download → analyze → lyrics → playing (or "no lyrics")
 ├── UrlScreen.svelte # link input + local library + progress / "no lyrics" / error states
 ├── Lyrics.svelte    # karaoke overlay: huge centered lines, progressive fill
-├── Transport.svelte # minimal auto-hiding player bar (play/pause, seek, new track, fullscreen)
+├── Transport.svelte # minimal auto-hiding player bar (play/pause, seek, new track)
 └── lib/
     ├── config.ts      # EVERY tunable, commented for non-coders
     ├── analysis.ts    # offline full-track analysis (see below)
@@ -150,4 +150,4 @@ Open [`src/lib/config.ts`](src/lib/config.ts) — every knob is commented in pla
 
 ## UI
 
-The app opens **directly in full screen**. One input, one action, plus the local library under it (recent tracks, click to replay instantly, × to remove). While playing: karaoke lyrics centered as the main subject (viewport-sized lines, progressive fill, chorus emphasis), a minimal bar (play/pause, seek, new track, fullscreen) that fades out after 3 idle seconds — move the pointer to bring it back. `Space` toggles play/pause, `Escape` stops the track and goes straight back to the home screen (the player bar also shows a visible “new track” button on mouse move). The screen never sleeps while playing (Wake Lock API, graceful fallback). When the track reaches its end the picture fades to black (`playback.endFadeSeconds`) and the home screen comes back for the next link — set `playback.loop: true` if you would rather have wall art that never stops.
+The app opens **directly in full screen**. One input, one action, plus the local library under it (recent tracks, click to replay instantly, × to remove). While playing: karaoke lyrics centered as the main subject (viewport-sized lines, progressive fill, chorus emphasis), a minimal bar (play/pause, seek, new track) that fades out after 3 idle seconds — move the pointer to bring it back. `Space` toggles play/pause, `Escape` stops the track and goes straight back to the home screen (the player bar also shows a visible “new track” button on mouse move). The screen never sleeps while playing (Wake Lock API, graceful fallback). When the track reaches its end the picture fades to black (`playback.endFadeSeconds`) and the home screen comes back for the next link — set `playback.loop: true` if you would rather have wall art that never stops.

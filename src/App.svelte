@@ -351,15 +351,6 @@
     return sampleCurve(analysis.low, analysis.hopTime, t);
   }
 
-  function toggleFullscreen(): void {
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => undefined);
-    } else {
-      void canvas?.requestFullscreen().catch(() => undefined);
-    }
-    pokeUI();
-  }
-
   // ── auto-hiding UI ────────────────────────────────────────────────────────
 
   function pokeUI(): void {
@@ -456,7 +447,6 @@
     onTogglePlay={togglePlay}
     onSeek={seek}
     onNewTrack={newTrack}
-    onFullscreen={toggleFullscreen}
   />
 {/if}
 
