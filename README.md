@@ -1,5 +1,3 @@
-# ⚠️ Under development; do not use
-
 # Vokali
 
 [![CI](https://github.com/judemont/Vokali/actions/workflows/ci.yml/badge.svg)](https://github.com/judemont/Vokali/actions/workflows/ci.yml)
