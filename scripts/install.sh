@@ -146,7 +146,12 @@ confirm() {
 case "$(uname -s)" in
   Linux) OS=linux ;;
   Darwin) OS=macos ;;
-  *) die "unsupported system: $(uname -s). Windows uses scripts/install.ps1." ;;
+  *)
+    # Windows has its own installer in the release: this script stays Unix.
+    die "unsupported system: $(uname -s). On Windows, download the .exe from the release page:
+  https://github.com/$REPO/releases/latest"
+    ;;
+
 esac
 
 case "$(uname -m)" in
