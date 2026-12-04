@@ -43,14 +43,53 @@ That is the whole list. The audio files and the library live in a local folder y
 
 ## Install
 
-Grab the latest [release](https://github.com/judemont/Vokali/releases) for your platform:
+Two minutes, no account, nothing to compile.
 
-- **Linux** — AppImage (updates itself), or `.deb` (follows your package manager)
-- **Windows** — NSIS installer (updates itself)
+### Linux and macOS
 
-Updates are signed: a tampered release cannot install itself.
+Open a terminal, paste this, press Enter:
 
-One extra: saving a video needs FFmpeg on the system (most distros ship it; otherwise `sudo apt install ffmpeg`). The app tells you if it is missing.
+```sh
+curl -fsSL https://raw.githubusercontent.com/judemont/Vokali/main/scripts/install.sh | bash
+```
+
+It finds the newest release, downloads the build for your machine, and asks
+before it touches anything. On Linux you get to pick how it lands:
+
+- **AppImage** — Vokali lives in your home folder and shows up in your
+  applications menu, icon and all. No password, and it keeps itself up to date.
+- **.deb** — for Debian, Ubuntu, Mint, Pop!_OS and friends: it installs like any
+  other app, asks for your password, and stays put until you install the next
+  version (same command again).
+
+On macOS, Vokali is simply copied into `/Applications`.
+
+### Windows
+
+Download the `.exe` from the [latest
+release](https://github.com/judemont/Vokali/releases/latest) and run it. It
+installs for your user only — Start-menu entry, icon, no administrator rights.
+
+### Updating and removing
+
+Already installed? The same command upgrades the AppImage, and the app tells you
+when a new version is out. For a `.deb`, run it again.
+
+To uninstall:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/judemont/Vokali/main/scripts/install.sh | bash -s -- --uninstall
+```
+
+On Windows, "Apps & features" does it.
+
+Updates are signed: a download that someone tampered with cannot install itself.
+
+### One extra for the video export
+
+Saving a video needs FFmpeg, a free media tool that most Linux distributions
+already include (`sudo apt install ffmpeg` if yours doesn't). Vokali tells you
+if it is missing — playback works without it.
 
 ## Build it yourself
 
