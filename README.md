@@ -26,6 +26,7 @@ It was made for parties. A TV, a playlist, no DJ, no tired visualizer from 2008 
 <p align="center">
   <img src="docs/screenshots/home.png" alt="Vokali home screen" width="640">
 </p>
+
 ## Install
 
 Two minutes, no account, nothing to compile.
