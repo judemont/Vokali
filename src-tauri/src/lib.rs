@@ -11,6 +11,7 @@ mod export;
 mod library;
 mod lrclib;
 mod paths;
+mod proc;
 mod selftest;
 mod ytdlp;
 

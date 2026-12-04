@@ -141,6 +141,8 @@ fn run(
         }
     }
     cmd.arg("-o").arg(out_template).arg(canonical_url);
+    // Windows: no black console window in front of the app during a download.
+    crate::proc::hide_console(&mut cmd);
 
     let mut child = cmd
         .stdin(Stdio::null())

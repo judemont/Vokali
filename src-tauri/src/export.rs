@@ -66,6 +66,38 @@ fn sessions() -> &'static Mutex<Option<Session>> {
 
 // ── FFmpeg discovery ─────────────────────────────────────────────────────────
 
+/// Names FFmpeg is installed under. Windows needs the suffix: a bare
+/// `ffmpeg` never matches a file there, which silently hid the encoder.
+fn binary_names(os: &str) -> &'static [&'static str] {
+    if os == "windows" {
+        &["ffmpeg.exe"]
+    } else {
+        &["ffmpeg"]
+    }
+}
+
+/// How to get FFmpeg on that system, in the error message.
+fn install_hint(os: &str) -> &'static str {
+    match os {
+        "windows" => "for example: winget install ffmpeg",
+        "macos" => "for example: brew install ffmpeg",
+        _ => "for example: sudo apt install ffmpeg",
+    }
+}
+
+/// The first FFmpeg found in those directories, under this platform's name.
+fn find_in_path(dirs: impl Iterator<Item = PathBuf>, os: &str) -> Option<PathBuf> {
+    for dir in dirs {
+        for name in binary_names(os) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 /// The export encoder: `VOKALI_FFMPEG` first, then any `ffmpeg` on the PATH.
 fn resolve_ffmpeg() -> Result<PathBuf, String> {
     static CACHE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
@@ -81,18 +113,15 @@ fn resolve_ffmpeg() -> Result<PathBuf, String> {
                     path.display()
                 ));
             }
-            let path = std::env::var_os("PATH").and_then(|paths| {
-                std::env::split_paths(&paths)
-                    .map(|dir| dir.join("ffmpeg"))
-                    .find(|p| p.is_file())
-            });
+            let os = std::env::consts::OS;
+            let path = std::env::var_os("PATH")
+                .and_then(|paths| find_in_path(std::env::split_paths(&paths), os));
             match path {
                 Some(p) => Ok(p),
-                None => Err(
-                    "video export needs FFmpeg on this system — install it and try again \
-                     (for example: sudo apt install ffmpeg)"
-                        .to_string(),
-                ),
+                None => Err(format!(
+                    "video export needs FFmpeg on this system — install it and try again ({})",
+                    install_hint(os)
+                )),
             }
         })
         .clone()
@@ -231,11 +260,14 @@ fn spawn_session(
     audio: &Path,
     output: PathBuf,
 ) -> Result<Session, String> {
-    let mut child = Command::new(ffmpeg)
+    let mut command = Command::new(ffmpeg);
+    command
         .args(build_args(fps, audio, &output))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::proc::hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|e| format!("could not start FFmpeg ({e})"))?;
 
@@ -436,6 +468,36 @@ mod tests {
     fn titles_are_capped_in_length() {
         let long = "a".repeat(300);
         assert_eq!(sanitize_title(&long).chars().count(), 80);
+    }
+
+    #[test]
+    fn ffmpeg_is_looked_up_under_each_platforms_name() {
+        assert_eq!(binary_names("linux"), ["ffmpeg"]);
+        assert_eq!(binary_names("windows"), ["ffmpeg.exe"]);
+        assert!(install_hint("windows").contains("winget"));
+        assert!(install_hint("linux").contains("apt"));
+
+        let root = std::env::temp_dir().join(format!("vokali-ffmpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        for os in ["linux", "windows"] {
+            std::fs::write(root.join(binary_names(os)[0]), b"").expect("fake ffmpeg");
+        }
+
+        assert_eq!(
+            find_in_path(std::iter::once(root.clone()), "linux"),
+            Some(root.join("ffmpeg"))
+        );
+        // The bug this guards: on Windows the bare name never matches.
+        assert_eq!(
+            find_in_path(std::iter::once(root.clone()), "windows"),
+            Some(root.join("ffmpeg.exe"))
+        );
+        assert_eq!(
+            find_in_path(std::iter::once(root.join("absent")), "linux"),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
