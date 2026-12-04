@@ -392,6 +392,22 @@
   // ── video export ───────────────────────────────────────────────────────────
 
   /** Shows a short message at the bottom (where the transport lives). */
+  /**
+   * The text of a failure, whatever shape it arrives in.
+   *
+   * Tauri rejects a command with the string the Rust side returned, not with
+   * an Error: testing `instanceof Error` alone turned every real reason
+   * ("could not start FFmpeg", an FFmpeg stderr tail…) into "the export
+   * failed". One line, visibly shortened, is better than a mystery.
+   */
+  function failureText(err: unknown): string {
+    const raw =
+      err instanceof Error ? err.message : typeof err === 'string' ? err : 'the export failed';
+    const oneLine = raw.replace(/\s+/g, ' ').trim();
+    if (oneLine === '') {return 'the export failed';}
+    return oneLine.length > 220 ? `${oneLine.slice(0, 220)}…` : oneLine;
+  }
+
   function notify(message: string): void {
     exportToast = message;
     if (toastTimer) {clearTimeout(toastTimer);}
@@ -447,7 +463,7 @@
       .catch((err: unknown) => {
         // A cancel is a choice, not a failure: no red message for it.
         if (err instanceof ExportCancelled) {notify('export cancelled');}
-        else {notify(err instanceof Error ? err.message : 'the export failed');}
+        else {notify(failureText(err));}
       })
       .finally(() => {
         exportRun = null;

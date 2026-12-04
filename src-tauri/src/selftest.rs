@@ -42,6 +42,9 @@ fn run(download: Option<String>) -> Value {
     };
     result.insert("ytdlp".to_string(), json!(ytdlp::status()));
     result.insert("library".to_string(), json!(library::list().len()));
+    // The video export spawns FFmpeg: whether it can be found depends on the
+    // environment the app is launched from, never on the app itself.
+    result.insert("ffmpeg".to_string(), crate::export::ffmpeg_status());
 
     match download {
         Some(url) => match ytdlp::download_track(&url, &NO_PROGRESS) {

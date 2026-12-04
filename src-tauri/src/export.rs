@@ -127,6 +127,15 @@ fn resolve_ffmpeg() -> Result<PathBuf, String> {
         .clone()
 }
 
+/// FFmpeg as the export sees it, for the headless selftest: a packaged app
+/// must be able to say why its export would fail without opening a window.
+pub fn ffmpeg_status() -> serde_json::Value {
+    match resolve_ffmpeg() {
+        Ok(path) => serde_json::json!({ "found": true, "path": path.to_string_lossy() }),
+        Err(error) => serde_json::json!({ "found": false, "error": error }),
+    }
+}
+
 // ── naming ───────────────────────────────────────────────────────────────────
 
 /// A file-name-safe version of the track title (letters, digits, - _ . space).
