@@ -26,21 +26,6 @@ It was made for parties. A TV, a playlist, no DJ, no tired visualizer from 2008 
 <p align="center">
   <img src="docs/screenshots/home.png" alt="Vokali home screen" width="640">
 </p>
-
-## Privacy
-
-Vokali runs entirely on your machine. There is no account, no server, and no analytics — the app never measures anything about you.
-
-It talks to exactly three places on the internet:
-
-| Where | Why |
-| --- | --- |
-| YouTube | download the audio of the link you gave, from your machine |
-| [LRCLIB](https://lrclib.net) | fetch the lyrics |
-| GitHub | check for updates |
-
-That is the whole list. The audio files and the library live in a local folder you can empty at any time. And Vokali does not listen to your room: it analyzes the file, never the microphone.
-
 ## Install
 
 Two minutes, no account, nothing to compile.
@@ -84,12 +69,6 @@ curl -fsSL https://raw.githubusercontent.com/judemont/Vokali/main/scripts/instal
 On Windows, "Apps & features" does it.
 
 Updates are signed: a download that someone tampered with cannot install itself.
-
-### One extra for the video export
-
-Saving a video needs FFmpeg, a free media tool that most Linux distributions
-already include (`sudo apt install ffmpeg` if yours doesn't). Vokali tells you
-if it is missing — playback works without it.
 
 ## Build it yourself
 
