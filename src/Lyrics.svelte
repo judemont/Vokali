@@ -287,10 +287,20 @@
     );
   }
 
+  /*
+   * The glow is a text-shadow, not a drop-shadow filter.
+   *
+   * A filter wraps the line in an offscreen surface, re-rasterized on every
+   * frame (the words animate), and older WebKitGTK tears that surface into
+   * visible rectangles around very large glyphs — plus it costs a lot. A text
+   * shadow is drawn by the glyph rasterizer: same glow, no surface, no seams.
+   * The two custom properties are what the chorus and slam modes retune.
+   */
   .current {
+    --glow: 0 2px 24px rgba(124, 58, 237, 0.55);
+    --glow-wide: 0 0 0 transparent;
     max-width: 90vw;
     color: #ffffff;
-    filter: drop-shadow(0 2px 24px rgba(124, 58, 237, 0.55));
     opacity: 0;
   }
 
@@ -318,6 +328,11 @@
   .w {
     display: inline-block;
     opacity: var(--vis, 0.3);
+    text-shadow:
+      var(--glow),
+      var(--glow-wide),
+      0 0 calc(var(--fl, 0) * var(--flash-blur, 0.4em))
+        rgb(255 255 255 / calc(var(--fl, 0) * var(--flash-glow, 0.8)));
     /* Flash: the word leaves slightly offset and bigger, then settles back. */
     transform: translate(calc(var(--tx, 0) * 1vh), calc(var(--ty, 0) * 1vh))
       scale(calc(1 + var(--hit, 0) * var(--pop, 0) + var(--fl, 0) * var(--flash-scale, 0)));
@@ -325,20 +340,20 @@
   }
 
   .chorus .current {
-    filter: drop-shadow(0 2px 22px rgba(192, 38, 211, 0.85)) drop-shadow(0 0 64px rgba(124, 58, 237, 0.45));
+    --glow: 0 2px 22px rgba(192, 38, 211, 0.85);
+    --glow-wide: 0 0 64px rgba(124, 58, 237, 0.45);
   }
 
   /* ── slam: one word at a time, very large, the sentence small underneath ── */
   .mode-slam .current {
     letter-spacing: -0.01em;
-    filter: drop-shadow(0 4px 40px rgba(192, 38, 211, 0.6)) drop-shadow(0 0 90px rgba(124, 58, 237, 0.5));
+    --glow: 0 4px 40px rgba(192, 38, 211, 0.6);
+    --glow-wide: 0 0 90px rgba(124, 58, 237, 0.5);
+    --flash-blur: 0.45em;
   }
 
   .mode-slam .current .w {
     transform-origin: 50% 60%;
-    /* White halo at the moment of the flash (--fl decays in ~0.13 s). */
-    text-shadow: 0 0 calc(var(--fl, 0) * 0.45em)
-      rgb(255 255 255 / calc(var(--fl, 0) * var(--flash-glow, 0.8)));
   }
 
   .mode-slam .next {
@@ -347,10 +362,9 @@
   }
 
   /* ── punch: so the sung words really exist ── */
-  .mode-punch .w {
-    /* Discreet base + the flash adds a white halo. */
-    text-shadow: 0 0 0.35em rgba(196, 181, 253, 0.35),
-      0 0 calc(var(--fl, 0) * 0.4em) rgb(255 255 255 / calc(var(--fl, 0) * var(--flash-glow, 0.8)));
+  .mode-punch .current {
+    /* A faint lilac halo under the white letters. */
+    --glow-wide: 0 0 0.35em rgba(196, 181, 253, 0.35);
   }
 
   .measure {
