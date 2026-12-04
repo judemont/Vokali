@@ -8,7 +8,7 @@
 
 Paste a YouTube link. Vokali pulls the audio, listens through the whole track once, then fills the screen: generative visuals that move with the music, and the lyrics, word by word, right on the voice.
 
-It was made for parties. A TV, a playlist, no DJ, no tired visualizer from 2008 — and everyone still singing along.
+*A TV, a playlist, no DJ, no tired visualizer from 2008 and everyone still singing along.*
 
 <!-- SCREENSHOT: full-screen playback, ideally during a chorus -->
 <p align="center">
@@ -17,10 +17,10 @@ It was made for parties. A TV, a playlist, no DJ, no tired visualizer from 2008 
 
 ## What it does
 
-- **The lyrics, huge, word by word.** Everyone in the room can read them — and sings along. When a word lands hard, the screen flashes with it.
+- **The lyrics, huge, word by word.** Everyone in the room can read them and sings along. When a word lands hard, the screen flashes with it.
 - **Visuals that answer the music.** Beats, colors, pulses: the picture moves with the song, and when the chorus comes in, the screen rises with it.
-- **It has already heard the whole track.** Before the first frame, Vokali has listened through the entire song once. Nothing reacts late — every hit is already planned.
-- **Take the night home.** One button in the player renders the karaoke into a video, picture and sound — ready to share before the party is even over.
+- **It has already heard the whole track.** Before the first frame, Vokali has listened through the entire song once. Nothing reacts late, every hit is already planned.
+- **Take the night home.** One button in the player renders the karaoke into a video, picture and sound, ready to share before the party is even over.
 
 <!-- SCREENSHOT: the home screen with a few tracks in the library -->
 <p align="center">
@@ -28,8 +28,6 @@ It was made for parties. A TV, a playlist, no DJ, no tired visualizer from 2008 
 </p>
 
 ## Install
-
-Two minutes, no account, nothing to compile.
 
 ### Linux and macOS
 
@@ -53,8 +51,7 @@ On macOS, Vokali is simply copied into `/Applications`.
 ### Windows
 
 Download the `.exe` from the [latest
-release](https://github.com/judemont/Vokali/releases/latest) and run it. It
-installs for your user only — Start-menu entry, icon, no administrator rights.
+release](https://github.com/judemont/Vokali/releases/latest) and run it.
 
 ### Updating and removing
 
@@ -73,7 +70,7 @@ Updates are signed: a download that someone tampered with cannot install itself.
 
 ## Build it yourself
 
-You need Node.js 22+, the Rust toolchain, and on Linux the usual WebKitGTK packages — [tauri.app/start/prerequisites](https://tauri.app/start/prerequisites/) has the list for every distro.
+You need Node.js 22+, the Rust toolchain, and on Linux the usual WebKitGTK packages, [tauri.app/start/prerequisites](https://tauri.app/start/prerequisites/) has the list for every distro.
 
 ```bash
 git clone https://github.com/judemont/Vokali.git
