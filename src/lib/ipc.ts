@@ -10,12 +10,23 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-import type { DownloadProgress, ExportRequest, HttpReply, TrackMeta, YtdlpStatus } from './ipc-types';
+import type {
+  DownloadProgress,
+  ExportRequest,
+  HttpReply,
+  LinkInfo,
+  Playlist,
+  TrackMeta,
+  YtdlpStatus
+} from './ipc-types';
 
 export type {
   DownloadProgress,
   ExportRequest,
   HttpReply,
+  LinkInfo,
+  Playlist,
+  PlaylistEntry,
   TrackMeta,
   YtdlpStatus
 } from './ipc-types';
@@ -48,6 +59,16 @@ export function deleteTrack(id: string): Promise<TrackMeta[]> {
 /** Downloader state (ready, path, version). */
 export function ytdlpStatus(): Promise<YtdlpStatus> {
   return invoke<YtdlpStatus>('ytdlp_status');
+}
+
+/** A track, or a playlist? Pure classification of the pasted link. */
+export function linkInfo(url: string): Promise<LinkInfo> {
+  return invoke<LinkInfo>('link_info', { url });
+}
+
+/** Entries of a playlist, in playlist order (no audio downloaded yet). */
+export function playlistEntries(url: string): Promise<Playlist> {
+  return invoke<Playlist>('playlist_entries', { url });
 }
 
 /** Keep the screen from turning off (system solution, cf. awake.rs). */

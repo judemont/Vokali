@@ -10,9 +10,9 @@
    */
   import { fade } from 'svelte/transition';
   import { openExternal } from './lib/ipc';
-  import type { TrackMeta } from './lib/ipc-types';
+  import type { Playlist, TrackMeta } from './lib/ipc-types';
 
-  type ScreenPhase = 'input' | 'loading' | 'missing' | 'error';
+  type ScreenPhase = 'input' | 'loading' | 'missing' | 'playlist' | 'error';
 
   interface Props {
     phase: ScreenPhase;
@@ -23,8 +23,12 @@
     speed: string;
     /** Tracks already downloaded on the machine, most recent first. */
     library: TrackMeta[];
+    /** Playlist just read from a link, waiting for the choice of order. */
+    playlist: Playlist | null;
     error: string;
     onSubmit: (url: string) => void;
+    /** 'in order' (false) or 'shuffle' (true) chosen for a playlist. */
+    onStartQueue: (shuffled: boolean) => void;
     onRetry: () => void;
     /** "Lyrics not found" → play anyway. */
     onPlayAnyway: () => void;
@@ -40,8 +44,10 @@
     progress,
     speed,
     library,
+    playlist,
     error,
     onSubmit,
+    onStartQueue,
     onRetry,
     onPlayAnyway,
     onPlayTrack,
@@ -94,13 +100,21 @@
         <span class="label">play without lyrics</span>
       </button>
       <button class="link-button" onclick={onRetry}>change track</button>
+    {:else if phase === 'playlist' && playlist}
+      <p class="playlist-name">{playlist.title}</p>
+      <p class="status">{playlist.entries.length} tracks &middot; how should they play?</p>
+      <div class="choices">
+        <button class="choice" onclick={() => { onStartQueue(false); }}>in order</button>
+        <button class="choice" onclick={() => { onStartQueue(true); }}>shuffle</button>
+      </div>
+      <button class="link-button" onclick={onRetry}>another link</button>
     {:else if phase === 'input'}
       <input
         class="link"
         type="url"
         spellcheck="false"
         autocomplete="off"
-        placeholder="paste a YouTube link"
+        placeholder="paste a YouTube link or playlist"
         bind:this={inputEl}
         bind:value={url}
         onkeydown={(e) => {
@@ -282,6 +296,60 @@
 
   .status.error {
     color: #ffd9ec;
+  }
+
+  /* Playlist title: the only line of the screen that is a name, not a hint. */
+  .playlist-name {
+    margin: 0;
+    max-width: 22ch;
+    color: #ffffff;
+    font-size: 1.05rem;
+    font-weight: 300;
+    letter-spacing: 0.04em;
+    line-height: 1.5;
+    text-align: center;
+    text-shadow: 0 1px 12px rgba(5, 5, 8, 0.9);
+  }
+
+  /* Two equal choices: no primary button, no ring, no bias. */
+  .choices {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    width: 100%;
+    max-width: 300px;
+  }
+
+  .choice {
+    padding: 0.75rem 1.2rem;
+    border-radius: 999px;
+    border: 1px solid rgba(232, 233, 242, 0.25);
+    background: rgba(5, 5, 8, 0.45);
+    color: #e0e1ee;
+    font-family: inherit;
+    font-size: 0.7rem;
+    font-weight: 400;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    text-indent: 0.34em;
+    cursor: pointer;
+    transition:
+      border-color 0.3s ease,
+      background 0.3s ease,
+      color 0.3s ease,
+      box-shadow 0.3s ease;
+  }
+
+  .choice:hover {
+    color: #ffffff;
+    border-color: rgba(192, 38, 211, 0.75);
+    background: rgba(124, 58, 237, 0.18);
+    box-shadow: 0 0 24px rgba(124, 58, 237, 0.35);
+  }
+
+  .choice:focus-visible {
+    outline: 1px solid rgba(240, 171, 252, 0.7);
+    outline-offset: 3px;
   }
 
   .link-button {

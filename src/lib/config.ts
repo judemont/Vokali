@@ -240,6 +240,19 @@ export interface PlaybackConfig {
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
+ * QUEUE — a playlist played one track after another.
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+export interface QueueConfig {
+  /**
+   * Prepare the next track while the current one plays (download, decode,
+   * analysis, lyrics): that is what leaves no silence between two tracks.
+   * Turn it off on a very slow machine, at the cost of a pause between tracks.
+   */
+  prefetchNext: boolean;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
  * EXPORT — the "download" button: the karaoke rendered off-screen into an
  * MP4 (frames painted by the app, audio muxed from the local file).
  * ───────────────────────────────────────────────────────────────────────────── */
@@ -260,6 +273,7 @@ export interface Config {
   visual: VisualConfig;
   lyrics: LyricsConfig;
   playback: PlaybackConfig;
+  queue: QueueConfig;
   export: ExportConfig;
 }
 
@@ -427,6 +441,10 @@ export const CONFIG: Config = {
   playback: {
     loop: false,
     endFadeSeconds: 1.2
+  },
+
+  queue: {
+    prefetchNext: true
   },
 
   export: {

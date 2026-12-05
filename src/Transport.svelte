@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The transport: the only visible UI while playing. A title, play/pause,
-   * a seekable progress line and a new-track action. It fades away after a
-   * few idle seconds so the art owns the screen.
+   * a seekable progress line, a skip (queue only) and a new-track action.
+   * It fades away after a few idle seconds so the art owns the screen.
    */
   import { fade } from 'svelte/transition';
 
@@ -16,8 +16,13 @@
     exportProgress: number | null;
     /** Seconds of export left (null while the rate settles). */
     exportEta: number | null;
+    /** A queue is playing: skipping to the next track makes sense. */
+    canSkip: boolean;
+    /** Title of the track that comes next ("" for the last one). */
+    nextTitle: string;
     onTogglePlay: () => void;
     onSeek: (fraction: number) => void;
+    onSkip: () => void;
     onExport: () => void;
     onNewTrack: () => void;
   }
@@ -30,8 +35,11 @@
     duration,
     exportProgress,
     exportEta,
+    canSkip,
+    nextTitle,
     onTogglePlay,
     onSeek,
+    onSkip,
     onExport,
     onNewTrack
   }: Props = $props();
@@ -69,6 +77,15 @@
         {/if}
       </button>
       <span class="title" title={title}>{title}</span>
+      {#if canSkip}
+        <!-- Queue only: jump to the next track (keyboard shortcut: S). -->
+        <button class="icon" onclick={onSkip} aria-label="Next track" title="Next track (S)">
+          <svg viewBox="0 0 12 12" width="12" height="12">
+            <path d="M1.5 1.5 L6 6 L1.5 10.5 Z" fill="currentColor" />
+            <path d="M6.5 1.5 L11 6 L6.5 10.5 Z" fill="currentColor" />
+          </svg>
+        </button>
+      {/if}
       {#if exportProgress !== null}
         <span class="exporting">
           exporting {Math.round(exportProgress * 100)}%{#if exportEta !== null}
@@ -109,6 +126,9 @@
       </div>
     </div>
     <div class="timecodes">
+      {#if nextTitle}
+        <span class="next">next &middot; {nextTitle}</span>
+      {/if}
       <span>{clock(position)}</span>
       <span class="sep" aria-hidden="true">/</span>
       <span>{clock(duration)}</span>
@@ -234,5 +254,15 @@
 
   .sep {
     opacity: 0.5;
+  }
+
+  /* What comes next: useful at a party, invisible otherwise. */
+  .next {
+    margin-right: auto;
+    max-width: 46vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.75;
   }
 </style>

@@ -55,6 +55,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::download_track,
+            commands::link_info,
+            commands::playlist_entries,
             commands::read_track,
             commands::list_library,
             commands::delete_track,

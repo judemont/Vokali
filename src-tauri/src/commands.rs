@@ -22,6 +22,25 @@ pub async fn download_track(app: AppHandle, url: String) -> Result<TrackMeta, St
     .map_err(|e| format!("download task failed: {e}"))?
 }
 
+/// Is this link a single track or a whole playlist? Pure, no network.
+#[tauri::command]
+pub fn link_info(url: String) -> Result<ytdlp::LinkInfo, String> {
+    ytdlp::parse_link(&url).ok_or_else(|| "that does not look like a YouTube link".to_string())
+}
+
+/// Entries of a playlist, in playlist order (the renderer shuffles if asked).
+#[tauri::command]
+pub async fn playlist_entries(app: AppHandle, url: String) -> Result<ytdlp::Playlist, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let progress = |event: DownloadProgress| {
+            let _ = app.emit("track:progress", event);
+        };
+        ytdlp::fetch_playlist(&url, &progress)
+    })
+    .await
+    .map_err(|e| format!("playlist task failed: {e}"))?
+}
+
 /// Audio bytes of one track (returned as a raw ArrayBuffer).
 #[tauri::command]
 pub async fn read_track(id: String) -> Result<Response, String> {
