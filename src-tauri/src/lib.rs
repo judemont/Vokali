@@ -23,6 +23,19 @@ pub fn run() {
         std::process::exit(code);
     }
 
+    // WebKitGTK quirk (all versions before ~2.50): the first AudioContext asks
+    // GStreamer for the output device list before its device monitor has
+    // started. When it loses that race — typically with a slow bundled
+    // GStreamer in the AppImage — the destination reports
+    // `maxChannelCount = 0`, the WebAudio output never opens, and the app
+    // plays in total silence while everything else works. Forcing the channel
+    // count skips the device query entirely (a kiosk app only ever needs
+    // stereo), which is the documented workaround for the upstream bug.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_GST_MAX_NUMBER_OF_AUDIO_OUTPUT_CHANNELS").is_none() {
+        std::env::set_var("WEBKIT_GST_MAX_NUMBER_OF_AUDIO_OUTPUT_CHANNELS", "2");
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // Second launch: bring the existing window back to the front.
