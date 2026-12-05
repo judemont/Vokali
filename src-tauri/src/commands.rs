@@ -58,6 +58,32 @@ pub async fn list_library() -> Vec<TrackMeta> {
         .unwrap_or_default()
 }
 
+/// Saves (or refreshes) a playlist once its link has been read.
+#[tauri::command]
+pub async fn save_playlist(
+    playlist: crate::ytdlp::Playlist,
+) -> Result<crate::playlists::PlaylistMeta, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::playlists::upsert(&playlist))
+        .await
+        .map_err(|e| format!("save task failed: {e}"))?
+}
+
+/// Saved playlists, most recent first.
+#[tauri::command]
+pub async fn list_playlists() -> Vec<crate::playlists::PlaylistMeta> {
+    tauri::async_runtime::spawn_blocking(crate::playlists::list)
+        .await
+        .unwrap_or_default()
+}
+
+/// Removes a saved playlist, returning the remaining ones.
+#[tauri::command]
+pub async fn delete_playlist(id: String) -> Vec<crate::playlists::PlaylistMeta> {
+    tauri::async_runtime::spawn_blocking(move || crate::playlists::delete(&id))
+        .await
+        .unwrap_or_default()
+}
+
 /// Remove a track (audio and metadata), returning the remaining library.
 #[tauri::command]
 pub async fn delete_track(id: String) -> Vec<TrackMeta> {

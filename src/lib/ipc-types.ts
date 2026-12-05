@@ -55,6 +55,15 @@ export interface Playlist {
   entries: PlaylistEntry[];
 }
 
+/** A playlist saved on the machine the moment its link was read. */
+export interface PlaylistMeta {
+  id: string;
+  title: string;
+  /** Date first saved (epoch ms) — re-reading a list does not make it new. */
+  addedAt: number;
+  entries: PlaylistEntry[];
+}
+
 /** Progress pushed from the backend to the renderer. */
 export interface DownloadProgress {
   stage: ProgressStage;

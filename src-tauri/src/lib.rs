@@ -11,6 +11,7 @@ mod export;
 mod library;
 mod lrclib;
 mod paths;
+mod playlists;
 mod proc;
 mod selftest;
 mod ytdlp;
@@ -59,6 +60,9 @@ pub fn run() {
             commands::playlist_entries,
             commands::read_track,
             commands::list_library,
+            commands::save_playlist,
+            commands::list_playlists,
+            commands::delete_playlist,
             commands::delete_track,
             commands::ytdlp_status,
             commands::set_keep_awake,

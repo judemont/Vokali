@@ -16,6 +16,7 @@ import type {
   HttpReply,
   LinkInfo,
   Playlist,
+  PlaylistMeta,
   TrackMeta,
   YtdlpStatus
 } from './ipc-types';
@@ -27,6 +28,7 @@ export type {
   LinkInfo,
   Playlist,
   PlaylistEntry,
+  PlaylistMeta,
   TrackMeta,
   YtdlpStatus
 } from './ipc-types';
@@ -69,6 +71,21 @@ export function linkInfo(url: string): Promise<LinkInfo> {
 /** Entries of a playlist, in playlist order (no audio downloaded yet). */
 export function playlistEntries(url: string): Promise<Playlist> {
   return invoke<Playlist>('playlist_entries', { url });
+}
+
+/** Saves (or refreshes) a playlist once its link has been read. */
+export function savePlaylist(playlist: Playlist): Promise<PlaylistMeta> {
+  return invoke<PlaylistMeta>('save_playlist', { playlist });
+}
+
+/** Saved playlists, most recent first. */
+export function listPlaylists(): Promise<PlaylistMeta[]> {
+  return invoke<PlaylistMeta[]>('list_playlists');
+}
+
+/** Removes a saved playlist, returning the remaining ones. */
+export function deletePlaylist(id: string): Promise<PlaylistMeta[]> {
+  return invoke<PlaylistMeta[]>('delete_playlist', { id });
 }
 
 /** Keep the screen from turning off (system solution, cf. awake.rs). */

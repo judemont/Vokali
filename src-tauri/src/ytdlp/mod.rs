@@ -24,7 +24,7 @@ use serde::Serialize;
 use crate::paths;
 
 pub use download::download_track;
-pub use playlist::{fetch as fetch_playlist, Playlist};
+pub use playlist::{fetch as fetch_playlist, Playlist, PlaylistEntry};
 pub(crate) use source::is_video_id;
 pub use source::{parse_link, parse_video_id, LinkInfo};
 

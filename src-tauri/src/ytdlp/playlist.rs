@@ -3,7 +3,7 @@
 
 use std::process::Stdio;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{command, ensure, is_video_id, prettify_error, Progress};
 
@@ -11,7 +11,7 @@ use super::{command, ensure, is_video_id, prettify_error, Progress};
 const MAX_ENTRIES: usize = 500;
 
 /// One entry of a playlist, as far as the UI needs to know it before playing.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistEntry {
     pub id: String,
@@ -25,7 +25,7 @@ pub struct PlaylistEntry {
 }
 
 /// A whole playlist, ready to become a queue.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Playlist {
     pub id: String,

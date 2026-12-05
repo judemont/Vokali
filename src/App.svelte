@@ -9,16 +9,19 @@
    */
   import { onMount } from 'svelte';
   import {
+    deletePlaylist,
     deleteTrack,
     isDesktop,
     linkInfo,
     listLibrary,
+    listPlaylists,
     onDownloadProgress,
     openDevtools,
     playlistEntries,
-    quitApp
+    quitApp,
+    savePlaylist
   } from './lib/ipc';
-  import type { LinkInfo, Playlist, PlaylistEntry, TrackMeta } from './lib/ipc-types';
+  import type { LinkInfo, Playlist, PlaylistEntry, PlaylistMeta, TrackMeta } from './lib/ipc-types';
   import { CONFIG } from './lib/config';
   import { sampleCurve, type TrackAnalysis } from './lib/analysis';
   import { DemoAttract } from './lib/demo';
@@ -76,6 +79,8 @@
   let ending = $state(false);
   /** Local library (tracks already downloaded, most recent first). */
   let library = $state<TrackMeta[]>([]);
+  /** Playlists already read on this machine, most recent first. */
+  let playlists = $state<PlaylistMeta[]>([]);
   /** Speed shown during the download ("2.41MiB/s"). */
   let speed = $state('');
   /** Video export: null = idle, 0..1 while running (button in the transport). */
@@ -432,9 +437,17 @@
       }
     });
     try {
-      playlistInfo = await playlistEntries(url);
+      const playlist = await playlistEntries(url);
+      playlistInfo = playlist;
       phase = 'playlist';
       status = '';
+      // The list is saved as soon as it is read: replaying it later costs
+      // nothing (and each track it points at ends up cached by the library).
+      void savePlaylist(playlist)
+        .then(() => {
+          void refreshLibrary();
+        })
+        .catch(() => undefined);
     } catch (err) {
       fail(err);
     } finally {
@@ -479,8 +492,24 @@
     library = await deleteTrack(id);
   }
 
+  /** A saved playlist, straight back to the order screen (no network). */
+  function playFromSavedPlaylist(id: string): void {
+    const saved = playlists.find((list) => list.id === id) ?? null;
+    if (!saved) {
+      return;
+    }
+    playlistInfo = { id: saved.id, title: saved.title, entries: saved.entries };
+    phase = 'playlist';
+    status = '';
+  }
+
+  /** Removes a saved playlist. */
+  async function removeFromPlaylists(id: string): Promise<void> {
+    playlists = await deletePlaylist(id);
+  }
+
   async function refreshLibrary(): Promise<void> {
-    library = await listLibrary();
+    [library, playlists] = await Promise.all([listLibrary(), listPlaylists()]);
   }
 
   // ── transport ─────────────────────────────────────────────────────────────
@@ -796,12 +825,15 @@
     {progress}
     {speed}
     {library}
+    {playlists}
     playlist={playlistInfo}
     error={errorMsg}
     onSubmit={submit}
     onStartQueue={startQueue}
     onPlayTrack={(id: string) => void playFromLibrary(id)}
     onDeleteTrack={(id: string) => void removeFromLibrary(id)}
+    onPlayPlaylist={(id: string) => { playFromSavedPlaylist(id); }}
+    onDeletePlaylist={(id: string) => void removeFromPlaylists(id)}
     onRetry={() => {
       if (phase === 'missing' || phase === 'playlist') {
         changeTrack();

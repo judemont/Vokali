@@ -10,7 +10,7 @@
    */
   import { fade } from 'svelte/transition';
   import { openExternal } from './lib/ipc';
-  import type { Playlist, TrackMeta } from './lib/ipc-types';
+  import type { Playlist, PlaylistMeta, TrackMeta } from './lib/ipc-types';
 
   type ScreenPhase = 'input' | 'loading' | 'missing' | 'playlist' | 'error';
 
@@ -25,6 +25,8 @@
     library: TrackMeta[];
     /** Playlist just read from a link, waiting for the choice of order. */
     playlist: Playlist | null;
+    /** Playlists already read on this machine, most recent first. */
+    playlists: PlaylistMeta[];
     error: string;
     onSubmit: (url: string) => void;
     /** 'in order' (false) or 'shuffle' (true) chosen for a playlist. */
@@ -36,6 +38,10 @@
     onPlayTrack: (id: string) => void;
     /** Removes a track from the library. */
     onDeleteTrack: (id: string) => void;
+    /** Replays a saved playlist (back to the order screen, no network). */
+    onPlayPlaylist: (id: string) => void;
+    /** Removes a saved playlist. */
+    onDeletePlaylist: (id: string) => void;
   }
 
   const {
@@ -45,13 +51,16 @@
     speed,
     library,
     playlist,
+    playlists,
     error,
     onSubmit,
     onStartQueue,
     onRetry,
     onPlayAnyway,
     onPlayTrack,
-    onDeleteTrack
+    onDeleteTrack,
+    onPlayPlaylist,
+    onDeletePlaylist
   }: Props = $props();
 
   let url = $state('');
@@ -125,6 +134,38 @@
         <span class="ring" aria-hidden="true"></span>
         <span class="label">generate</span>
       </button>
+
+      {#if playlists.length > 0}
+        <section class="library" aria-label="your playlists">
+          <h2 class="library-title">your playlists</h2>
+          <ul>
+            {#each playlists as list (list.id)}
+              <li>
+                <button
+                  class="row"
+                  onclick={() => { onPlayPlaylist(list.id); }}
+                  title="play {list.title}"
+                >
+                  <span class="row-title">{list.title}</span>
+                  <span class="row-meta">
+                    {list.entries.length} tracks
+                    <span class="dot" aria-hidden="true">·</span>
+                    {fmtAge(list.addedAt)}
+                  </span>
+                </button>
+                <button
+                  class="row-delete"
+                  onclick={() => { onDeletePlaylist(list.id); }}
+                  aria-label="remove {list.title}"
+                  title="remove"
+                >
+                  ×
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
 
       {#if library.length > 0}
         <section class="library" aria-label="your tracks">
