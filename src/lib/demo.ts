@@ -31,6 +31,8 @@ export class DemoAttract {
     loudness: 0,
     beatPulse: 0,
     flash: 0,
+    camera: 0,
+    shock: 0,
     spawns: [],
     colors: new Float32Array(15)
   };
@@ -84,12 +86,22 @@ export class DemoAttract {
     if (this.midAcc >= this.midNext) {
       this.midAcc = 0;
       this.midNext = 1.6 + Math.random() * 1.2; // one calm bloom every ~2 s
-      s.spawns.push({ band: Band.Mid, strength: 0.45 + Math.random() * 0.5, seed: randomSeed() });
+      s.spawns.push({
+        band: Band.Mid,
+        strength: 0.45 + Math.random() * 0.5,
+        seed: randomSeed(),
+        kind: 'circle'
+      });
     }
     this.highAcc += dt;
     if (this.highAcc >= 0.9) {
       this.highAcc = 0;
-      s.spawns.push({ band: Band.High, strength: 0.3 + Math.random() * 0.4, seed: randomSeed() });
+      s.spawns.push({
+        band: Band.High,
+        strength: 0.3 + Math.random() * 0.4,
+        seed: randomSeed(),
+        kind: 'circle'
+      });
     }
     this.beatAcc += dt;
     if (this.beatAcc >= 2.4) {

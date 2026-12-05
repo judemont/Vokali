@@ -29,6 +29,9 @@ export enum Band {
   High = 2
 }
 
+/** How a spawn is painted: a plain circle, a particle burst, or confetti. */
+export type SpawnKind = 'circle' | 'burst' | 'confetti';
+
 /** A visual event the playhead crossed this frame. */
 export interface SpawnEvent {
   band: Band;
@@ -36,6 +39,7 @@ export interface SpawnEvent {
   strength: number;
   /** Deterministic seed → deterministic spawn position (replayable art). */
   seed: number;
+  kind: SpawnKind;
 }
 
 /** A lyrics line as a visual event: a bloom at its start. */
@@ -57,6 +61,10 @@ export interface FrameState {
   beatPulse: number;
   /** Low-band bloom on the background, 0..1. */
   flash: number;
+  /** Beat-synced camera zoom envelope, 0..1 (renderer applies the strength). */
+  camera: number;
+  /** Chorus shockwave progress 0..1 (0 = no ring on screen). */
+  shock: number;
   spawns: SpawnEvent[];
   /** 15 floats: bgA, bgB, low, mid, high — the blended palette + drift. */
   colors: Float32Array;
@@ -80,6 +88,9 @@ export class Timeline {
 
   private pulse = 0;
   private flash = 0;
+  private camera = 0;
+  /** 0 = idle; otherwise the shockwave progress, advancing in sample(). */
+  private shock = 0;
 
   private readonly state: FrameState = {
     low: 0,
@@ -88,6 +99,8 @@ export class Timeline {
     loudness: 0,
     beatPulse: 0,
     flash: 0,
+    camera: 0,
+    shock: 0,
     spawns: [],
     colors: new Float32Array(15)
   };
@@ -162,11 +175,20 @@ export class Timeline {
     }
     this.lastTime = t;
 
-    // ── envelope decays (kick pulse, background bloom) ────────────────────
+    // ── envelope decays (kick pulse, background bloom, camera, shockwave) ──
     this.pulse *= Math.exp(-dt / this.cfg.visual.beatPulse.tau);
     this.flash *= Math.exp(-dt / this.cfg.visual.lowFlash.tau);
+    this.camera *= Math.exp(-dt / this.cfg.visual.effects.camera.tau);
+    if (this.shock > 0) {
+      this.shock += dt / this.cfg.visual.effects.shockwave.durationSeconds;
+      if (this.shock >= 1) {
+        this.shock = 0;
+      }
+    }
     st.beatPulse = this.pulse;
     st.flash = this.flash;
+    st.camera = this.camera;
+    st.shock = this.shock;
 
     // ── curve sampling with linear interpolation ──────────────────────────
     const { hopTime } = this.analysis;
@@ -194,6 +216,8 @@ export class Timeline {
     this.lyricCursor = firstIndexAtOrAfter(this.lyricEvents, t);
     this.pulse = 0;
     this.flash = 0;
+    this.camera = 0;
+    this.shock = 0;
     this.state.spawns.length = 0;
   }
 
@@ -209,6 +233,15 @@ export class Timeline {
           1,
           this.flash + this.cfg.visual.lowFlash.strength * ev.strength
         );
+        // A strong kick also bursts particles outward from the center.
+        if (ev.strength >= this.cfg.visual.effects.burst.minStrength) {
+          this.state.spawns.push({
+            band: Band.Low,
+            strength: ev.strength,
+            seed: (i + 1) * 2246822519,
+            kind: 'burst'
+          });
+        }
       }
     }
     this.lowCursor = i;
@@ -227,7 +260,12 @@ export class Timeline {
       if (ev.time > window[1]) {break;}
       if (ev.time > window[0]) {
         // Seed from the event index: the same moment always looks the same.
-        this.state.spawns.push({ band, strength: ev.strength, seed: (i + 1) * 2654435761 + band });
+        this.state.spawns.push({
+          band,
+          strength: ev.strength,
+          seed: (i + 1) * 2654435761 + band,
+          kind: 'circle'
+        });
       }
     }
     setCursor(i);
@@ -240,6 +278,7 @@ export class Timeline {
       if (ev.time > window[1]) {break;}
       if (ev.time > window[0]) {
         this.pulse = Math.max(this.pulse, ev.strength);
+        this.camera = Math.max(this.camera, ev.strength);
       }
     }
     this.beatCursor = i;
@@ -258,11 +297,23 @@ export class Timeline {
         this.state.spawns.push({
           band: Band.Mid,
           strength: ev.strength,
-          seed: (i + 1) * 1013904223
+          seed: (i + 1) * 1013904223,
+          kind: 'circle'
         });
         if (ev.chorus) {
           this.pulse = Math.max(this.pulse, 0.85);
           this.flash = Math.min(1, this.flash + 0.25);
+          // Chorus = confetti rain + an expanding ring of light. The ring is
+          // restarted only once the previous one is half-way out.
+          this.state.spawns.push({
+            band: Band.High,
+            strength: 1,
+            seed: (i + 1) * 668265263,
+            kind: 'confetti'
+          });
+          if (this.shock <= 0 || this.shock > 0.5) {
+            this.shock = 0.0001;
+          }
         }
       }
     }
