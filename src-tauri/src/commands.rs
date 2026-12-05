@@ -22,6 +22,25 @@ pub async fn download_track(app: AppHandle, url: String) -> Result<TrackMeta, St
     .map_err(|e| format!("download task failed: {e}"))?
 }
 
+/// Is this link a single track or a whole playlist? Pure, no network.
+#[tauri::command]
+pub fn link_info(url: String) -> Result<ytdlp::LinkInfo, String> {
+    ytdlp::parse_link(&url).ok_or_else(|| "that does not look like a YouTube link".to_string())
+}
+
+/// Entries of a playlist, in playlist order (the renderer shuffles if asked).
+#[tauri::command]
+pub async fn playlist_entries(app: AppHandle, url: String) -> Result<ytdlp::Playlist, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let progress = |event: DownloadProgress| {
+            let _ = app.emit("track:progress", event);
+        };
+        ytdlp::fetch_playlist(&url, &progress)
+    })
+    .await
+    .map_err(|e| format!("playlist task failed: {e}"))?
+}
+
 /// Audio bytes of one track (returned as a raw ArrayBuffer).
 #[tauri::command]
 pub async fn read_track(id: String) -> Result<Response, String> {
@@ -35,6 +54,32 @@ pub async fn read_track(id: String) -> Result<Response, String> {
 #[tauri::command]
 pub async fn list_library() -> Vec<TrackMeta> {
     tauri::async_runtime::spawn_blocking(library::list)
+        .await
+        .unwrap_or_default()
+}
+
+/// Saves (or refreshes) a playlist once its link has been read.
+#[tauri::command]
+pub async fn save_playlist(
+    playlist: crate::ytdlp::Playlist,
+) -> Result<crate::playlists::PlaylistMeta, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::playlists::upsert(&playlist))
+        .await
+        .map_err(|e| format!("save task failed: {e}"))?
+}
+
+/// Saved playlists, most recent first.
+#[tauri::command]
+pub async fn list_playlists() -> Vec<crate::playlists::PlaylistMeta> {
+    tauri::async_runtime::spawn_blocking(crate::playlists::list)
+        .await
+        .unwrap_or_default()
+}
+
+/// Removes a saved playlist, returning the remaining ones.
+#[tauri::command]
+pub async fn delete_playlist(id: String) -> Vec<crate::playlists::PlaylistMeta> {
+    tauri::async_runtime::spawn_blocking(move || crate::playlists::delete(&id))
         .await
         .unwrap_or_default()
 }

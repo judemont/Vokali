@@ -1,29 +1,68 @@
 <script lang="ts">
+  /**
+   * VOKALI — the app shell: one track, or a whole playlist, at a time.
+   *
+   * A session owns three things: one AudioContext, one WebGL engine and one
+   * queue. Switching tracks therefore costs nothing (no context, no shader),
+   * and the next track of a playlist is prepared while the current one plays —
+   * which is what leaves no silence between two songs.
+   */
   import { onMount } from 'svelte';
-  import { deleteTrack, downloadTrack, isDesktop, listLibrary, onDownloadProgress, openDevtools, quitApp, readTrack } from './lib/ipc';
-  import type { TrackMeta } from './lib/ipc-types';
+  import {
+    deletePlaylist,
+    deleteTrack,
+    isDesktop,
+    linkInfo,
+    listLibrary,
+    listPlaylists,
+    onDownloadProgress,
+    openDevtools,
+    playlistEntries,
+    quitApp,
+    savePlaylist
+  } from './lib/ipc';
+  import type { LinkInfo, Playlist, PlaylistEntry, PlaylistMeta, TrackMeta } from './lib/ipc-types';
   import { CONFIG } from './lib/config';
-  import { analyzeTrack, sampleCurve, type TrackAnalysis } from './lib/analysis';
+  import { sampleCurve, type TrackAnalysis } from './lib/analysis';
   import { DemoAttract } from './lib/demo';
   import { VisualEngine } from './lib/engine';
-  import { fetchLyrics, type Lyrics, type LyricsDebug } from './lib/lyrics';
-  import { buildMotion, type LineMotion } from './lib/motion';
+  import type { Lyrics, LyricsDebug } from './lib/lyrics';
+  import type { LineMotion } from './lib/motion';
   import { ExportCancelled, startExport, type ExportRun, type ExportStats } from './lib/export';
   import { Player, createAudioContext } from './lib/player';
+  import { prepareTrack, type PreparedTrack, type PrepareStage } from './lib/prepare';
+  import { shuffleEntries } from './lib/queue';
   import DebugPanel from './DebugPanel.svelte';
   import LyricsOverlay from './Lyrics.svelte';
   import Transport from './Transport.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
   import UrlScreen from './UrlScreen.svelte';
 
-  type Phase = 'input' | 'downloading' | 'decoding' | 'analyzing' | 'lyrics' | 'missing' | 'playing' | 'error';
+  type Phase =
+    | 'input'
+    | 'downloading'
+    | 'decoding'
+    | 'analyzing'
+    | 'lyrics'
+    | 'missing'
+    | 'playlist'
+    | 'playing'
+    | 'error';
+
+  /** What the home screen says while each preparation stage runs. */
+  const STAGE_STATUS: Record<PrepareStage, string> = {
+    downloading: 'downloading audio',
+    decoding: 'decoding audio',
+    analyzing: 'listening through the whole track',
+    lyrics: 'fetching lyrics'
+  };
 
   let phase = $state<Phase>('input');
   let status = $state('');
   let progress = $state<number | null>(null);
   let errorMsg = $state('');
   let title = $state('');
-  /** Metadata of the track being prepared, for the lyrics lookup. */
+  /** Metadata of the track being prepared, for the lyrics lookup and export. */
   let currentMeta = $state<TrackMeta | null>(null);
   /** Debug overlay (F8) and the lyrics lookup it shows. */
   let debugVisible = $state(false);
@@ -34,12 +73,14 @@
   let uiVisible = $state(false);
   /** Displayed lyrics (karaoke) — null when the track plays without lyrics. */
   let activeLyrics = $state<Lyrics | null>(null);
-  /** Lyrics staging (one style + cues per line), computed once. */
+  /** Lyrics staging (one style + cues per line), computed once per track. */
   let activeMotion = $state<LineMotion[]>([]);
   /** End-of-track fade: the black rises, then the home screen comes back. */
   let ending = $state(false);
   /** Local library (tracks already downloaded, most recent first). */
   let library = $state<TrackMeta[]>([]);
+  /** Playlists already read on this machine, most recent first. */
+  let playlists = $state<PlaylistMeta[]>([]);
   /** Speed shown during the download ("2.41MiB/s"). */
   let speed = $state('');
   /** Video export: null = idle, 0..1 while running (button in the transport). */
@@ -48,8 +89,16 @@
   let exportEta = $state<number | null>(null);
   /** Export phase timings (F8 debug panel) — how the pace spends itself. */
   let exportStats = $state<ExportStats | null>(null);
-  /** Short-lived message at the bottom (export saved / failed). */
+  /** Short-lived message at the bottom (export saved / track skipped). */
   let exportToast = $state('');
+  /** Playlist read from the link, waiting for the choice of order. */
+  let playlistInfo = $state<Playlist | null>(null);
+  /** Queue in play order; empty while a single track plays. */
+  let queue = $state<PlaylistEntry[]>([]);
+  let queueIndex = $state(-1);
+
+  /** Next track of the queue, if any (transport + prefetch). */
+  const nextEntry = $derived(entryAt(queueIndex + 1));
 
   /** Non-reactive handles, only touched from event handlers / timers. */
   let canvas: HTMLCanvasElement | undefined;
@@ -65,26 +114,48 @@
   let exportRun: ExportRun | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   /** Track ready to play, held back while the "no lyrics" screen is up. */
-  let pendingBuffer: AudioBuffer | null = null;
-  let pendingAnalysis: TrackAnalysis | null = null;
+  let pendingPrepared: PreparedTrack | null = null;
+  /** Track prepared in advance for the queue (the gapless part). */
+  let prefetched: PreparedTrack | null = null;
+  /** Invalidates a prefetch whose track is no longer the next one. */
+  let prefetchToken = 0;
   let currentAnalysis: TrackAnalysis | null = null;
 
-  // ── lifecycle of one track ────────────────────────────────────────────────
+  // ── session lifecycle ─────────────────────────────────────────────────────
 
   function startDemo(): void {
-    if (demo || !canvas) {return;}
+    // Never while a track owns the canvas: two renderers, one GL context.
+    if (demo || !canvas || engine) {
+      return;
+    }
     demo = new DemoAttract(canvas, CONFIG);
     demo.start();
   }
 
-  function teardown(): void {
-    if (posTimer) {clearInterval(posTimer);}
+  function ensureContext(): AudioContext {
+    audioCtx ??= createAudioContext();
+    return audioCtx;
+  }
+
+  function stopTimers(): void {
+    if (posTimer) {
+      clearInterval(posTimer);
+    }
     posTimer = null;
-    if (endTimer) {clearTimeout(endTimer);}
+    if (endTimer) {
+      clearTimeout(endTimer);
+    }
     endTimer = null;
-    ending = false;
-    if (uiTimer) {clearTimeout(uiTimer);}
+    if (uiTimer) {
+      clearTimeout(uiTimer);
+    }
     uiTimer = null;
+  }
+
+  /** Full reset: no track, no queue, no context — back to the home screen. */
+  function teardown(): void {
+    stopTimers();
+    ending = false;
     demo?.stop();
     demo = null;
     engine?.stop();
@@ -93,119 +164,327 @@
     player = null;
     void audioCtx?.close().catch(() => undefined);
     audioCtx = null;
-    pendingBuffer = null;
-    pendingAnalysis = null;
+    pendingPrepared = null;
+    prefetched = null;
+    prefetchToken += 1;
+    queue = [];
+    queueIndex = -1;
+    playlistInfo = null;
     currentAnalysis = null;
     currentMeta = null;
     lyricsDebug = null;
     debugVisible = false;
     activeLyrics = null;
     activeMotion = [];
-    // No track in memory: the transport bar must not keep anything.
     position = 0;
     duration = 0;
   }
 
-  /** Starts the actual playback of the prepared track (with or without lyrics). */
-  function beginPlayback(lyrics: Lyrics | null): void {
-    if (!canvas || !audioCtx || !pendingBuffer || !pendingAnalysis) {return;}
+  /**
+   * Silence between two tracks that are not ready yet: the sound and the
+   * frames stop, but the AudioContext and the GL context stay alive for the
+   * next track (re-creating them would cost far more than the wait).
+   */
+  function pauseSession(): void {
+    stopTimers();
+    player?.stop();
+    player = null;
+    engine?.halt();
+    playing = false;
+    position = 0;
+    duration = 0;
+    activeLyrics = null;
+    activeMotion = [];
+    currentAnalysis = null;
+    pendingPrepared = null;
+    // A prefetch in flight is now for a track that will not play next.
+    prefetched = null;
+    prefetchToken += 1;
+  }
+
+  function startPositionTimer(): void {
+    if (posTimer) {
+      clearInterval(posTimer);
+    }
+    posTimer = setInterval(() => {
+      if (!player) {
+        return;
+      }
+      position = player.currentTime;
+      playing = player.playing;
+    }, 250);
+  }
+
+  /** Starts the prepared track for real (with lyrics, or without them). */
+  function beginPlayback(): void {
+    const prepared = pendingPrepared;
+    if (!prepared || !canvas) {
+      return;
+    }
+    pendingPrepared = null;
+    const ctx = ensureContext();
     demo?.stop();
     demo = null;
-    activeLyrics = lyrics;
-    activeMotion = motionFor(lyrics, pendingAnalysis);
-    currentAnalysis = pendingAnalysis;
-    player = new Player(audioCtx, pendingBuffer, CONFIG.playback.loop);
+    activeLyrics = prepared.lyrics;
+    activeMotion = prepared.motion;
+    currentAnalysis = prepared.analysis;
+    currentMeta = prepared.meta;
+    title = prepared.meta.title;
+    lyricsDebug = prepared.debug;
+    player?.stop();
+    player = new Player(ctx, prepared.buffer, CONFIG.playback.loop);
     player.onEnded = endOfTrack;
     // Source of truth for the transport bar: the buffer actually playing.
-    // (Replay from the library does not go through prepareTrack, which was
-    // until now the only place where `duration` was set — hence a bar
-    // stuck at 0% on replayed tracks.)
     duration = player.duration;
     position = 0;
-    engine = new VisualEngine(
-      canvas,
-      pendingAnalysis,
-      player,
-      CONFIG,
-      lyrics ?? undefined,
-      activeMotion
-    );
-    engine.start();
+    // The engine outlives the track: only the timeline and the player change.
+    const visual = engine ?? new VisualEngine(canvas, CONFIG);
+    engine = visual;
+    visual.load(prepared.analysis, player, prepared.lyrics ?? undefined, prepared.motion);
+    visual.start();
     player.play();
     playing = true;
     phase = 'playing';
     document.title = `${title} — Vokali`;
     scheduleHide();
-    posTimer = setInterval(() => {
-      if (player) {
-        position = player.currentTime;
-        playing = player.playing;
-      }
-    }, 250);
+    startPositionTimer();
+    void prefetchUpcoming();
   }
 
+  /** Holds a prepared track and starts it — or asks before playing it dry. */
+  function stagePrepared(prepared: PreparedTrack): void {
+    pendingPrepared = prepared;
+    currentMeta = prepared.meta;
+    title = prepared.meta.title;
+    lyricsDebug = prepared.debug;
+    if (prepared.lyrics) {
+      beginPlayback();
+      return;
+    }
+    // In a queue, the evening must not stop for one track without lyrics.
+    if (queue.length > 0) {
+      notify(`no lyrics for ${prepared.meta.title} — playing without them`);
+      beginPlayback();
+      return;
+    }
+    // Single track: we block and ask (product choice). The debug panel opens
+    // by itself here: this is exactly the moment it is useful.
+    errorMsg = 'no lyrics found for this track';
+    phase = 'missing';
+    debugVisible = true;
+    startDemo();
+  }
+
+  // ── preparing a track ─────────────────────────────────────────────────────
+
+  /**
+   * Prepares an entry with the home screen showing what it is doing. Throws:
+   * the caller decides whether a failure ends the evening or just the track.
+   */
+  async function prepareVisible(
+    entry: PlaylistEntry,
+    known: TrackMeta | null = null
+  ): Promise<PreparedTrack> {
+    return await prepareTrack(entry, {
+      ctx: ensureContext(),
+      config: CONFIG,
+      known,
+      onStage: (stage) => {
+        phase = stage;
+        status = STAGE_STATUS[stage];
+        progress = null;
+        speed = '';
+      },
+      onProgress: (percent) => {
+        progress = percent;
+      },
+      onDownload: (event) => {
+        status =
+          event.stage === 'ytdlp' ? 'installing the downloader (first launch)' : 'downloading audio';
+        progress = event.percent;
+        speed = event.speed ?? '';
+      }
+    });
+  }
+
+  /** Prepares and starts one entry; a failure lands on the error screen. */
+  async function loadEntry(entry: PlaylistEntry, known: TrackMeta | null = null): Promise<void> {
+    if (!canvas) {
+      return;
+    }
+    try {
+      stagePrepared(await prepareVisible(entry, known));
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  /**
+   * Prepares the next track of the queue while the current one plays.
+   * Deliberately silent: a prefetch that fails is simply retried, visibly,
+   * when the track actually comes up.
+   */
+  async function prefetchUpcoming(): Promise<void> {
+    if (!CONFIG.queue.prefetchNext) {
+      return;
+    }
+    const next = nextEntry;
+    if (!next || prefetched?.meta.id === next.id) {
+      return;
+    }
+    const token = ++prefetchToken;
+    try {
+      const prepared = await prepareTrack(next, { ctx: ensureContext(), config: CONFIG });
+      if (token === prefetchToken) {
+        prefetched = prepared;
+      }
+    } catch {
+      // Ignored on purpose: see above.
+    }
+  }
+
+  /** Takes the prefetched track if it is the one we are about to play. */
+  function takePrefetched(id: string): PreparedTrack | null {
+    if (prefetched?.meta.id !== id) {
+      return null;
+    }
+    const ready = prefetched;
+    prefetched = null;
+    return ready;
+  }
+
+  // ── queue ─────────────────────────────────────────────────────────────────
+
+  /** Bounds-checked read: a queue index may point past the end. */
+  function entryAt(index: number): PlaylistEntry | null {
+    return index >= 0 && index < queue.length ? queue[index] : null;
+  }
+
+  /** Moves to the next entry; false when the queue is over. */
+  function advanceQueue(): boolean {
+    if (queueIndex < 0 || queueIndex + 1 >= queue.length) {
+      return false;
+    }
+    queueIndex += 1;
+    return true;
+  }
+
+  /**
+   * Plays the entry the queue now points at: instant when it was prefetched,
+   * prepared on the spot otherwise. A track that cannot be prepared is skipped
+   * with a message instead of ending the evening.
+   */
+  async function switchToCurrent(): Promise<void> {
+    const entry = entryAt(queueIndex);
+    if (!entry) {
+      newTrack();
+      return;
+    }
+    const ready = takePrefetched(entry.id);
+    pauseSession();
+    if (ready) {
+      stagePrepared(ready);
+      return;
+    }
+    let current: PlaylistEntry | null = entry;
+    while (current) {
+      try {
+        stagePrepared(await prepareVisible(current));
+        return;
+      } catch (err) {
+        notify(describeError(err));
+        if (!advanceQueue()) {
+          fail(err);
+          return;
+        }
+        current = entryAt(queueIndex);
+      }
+    }
+  }
+
+  // ── user actions ──────────────────────────────────────────────────────────
+
   async function submit(url: string): Promise<void> {
-    if (!canvas) {return;}
+    if (!canvas) {
+      return;
+    }
     teardown();
+    let link: LinkInfo;
+    try {
+      link = await linkInfo(url);
+    } catch {
+      fail('that does not look like a YouTube link');
+      return;
+    }
+    if (link.kind === 'playlist') {
+      await loadPlaylist(url);
+      return;
+    }
     phase = 'downloading';
-    status = 'preparing the downloader';
+    status = 'preparing the download';
+    await loadEntry({ id: link.id, title: '', duration: 0 });
+  }
+
+  /** Reads the playlist, then asks the user how it should play. */
+  async function loadPlaylist(url: string): Promise<void> {
+    phase = 'downloading';
+    status = 'reading the playlist';
     progress = null;
     speed = '';
-    // Progress pushed by the main process: install yt-dlp, then audio.
-    const stopProgress = onDownloadProgress((p) => {
-      if (p.stage === 'ytdlp') {
+    const stop = onDownloadProgress((event) => {
+      if (event.stage === 'ytdlp') {
         status = 'installing the downloader (first launch)';
-      } else {
-        status = 'downloading audio';
       }
-      progress = p.percent;
-      speed = p.speed ?? '';
     });
     try {
-      const meta = await downloadTrack(url);
-      stopProgress();
-      void refreshLibrary();
-      await prepareTrack(meta);
+      const playlist = await playlistEntries(url);
+      playlistInfo = playlist;
+      phase = 'playlist';
+      status = '';
+      // The list is saved as soon as it is read: replaying it later costs
+      // nothing (and each track it points at ends up cached by the library).
+      void savePlaylist(playlist)
+        .then(() => {
+          void refreshLibrary();
+        })
+        .catch(() => undefined);
     } catch (err) {
-      stopProgress();
-      teardown();
-      errorMsg = err instanceof Error ? err.message : 'something went wrong';
-      phase = 'error';
-      startDemo(); // the error screen keeps the festive backdrop too
+      fail(err);
+    } finally {
+      stop();
     }
+  }
+
+  /** The order chosen on the home screen becomes the queue. */
+  function startQueue(shuffled: boolean): void {
+    const playlist = playlistInfo;
+    if (!playlist) {
+      return;
+    }
+    queue = shuffled ? shuffleEntries(playlist.entries) : playlist.entries.slice();
+    queueIndex = 0;
+    const first = entryAt(0);
+    if (!first) {
+      fail('this playlist is empty');
+      return;
+    }
+    void loadEntry(first);
   }
 
   /** Replays a track from the local library: no re-download. */
   async function playFromLibrary(id: string): Promise<void> {
-    if (!canvas) {return;}
-    teardown();
-    phase = 'decoding';
-    status = 'reading from your library';
-    progress = null;
-    speed = '';
-    try {
-      const bytes = await readTrack(id);
-      const meta = library.find((t) => t.id === id);
-      title = meta?.title ?? 'Untitled';
-      // The export button needs the track id (audio muxing) — keep the meta.
-      currentMeta = meta ?? null;
-      phase = 'analyzing';
-      status = 'listening through the whole track';
-      const buffer = await decodeBytes(bytes);
-      const pcm = await resampleToMono(buffer, CONFIG.analysis.targetSampleRate);
-      const analysis: TrackAnalysis = await analyzeTrack(
-        pcm,
-        CONFIG.analysis.targetSampleRate,
-        CONFIG.analysis,
-        (p) => (progress = p)
-      );
-      await fetchLyricsFor(buffer, analysis);
-    } catch (err) {
-      teardown();
-      errorMsg = err instanceof Error ? err.message : 'this track could not be read';
-      phase = 'error';
-      startDemo();
+    if (!canvas) {
+      return;
     }
+    teardown();
+    const meta = library.find((track) => track.id === id) ?? null;
+    if (!meta) {
+      fail('this track is no longer in your library');
+      return;
+    }
+    phase = 'decoding';
+    status = 'reading your library';
+    await loadEntry({ id: meta.id, title: meta.title, duration: meta.duration }, meta);
   }
 
   /** Deletes a track from the library (audio + meta). */
@@ -213,111 +492,45 @@
     library = await deleteTrack(id);
   }
 
+  /** A saved playlist, straight back to the order screen (no network). */
+  function playFromSavedPlaylist(id: string): void {
+    const saved = playlists.find((list) => list.id === id) ?? null;
+    if (!saved) {
+      return;
+    }
+    playlistInfo = { id: saved.id, title: saved.title, entries: saved.entries };
+    phase = 'playlist';
+    status = '';
+  }
+
+  /** Removes a saved playlist. */
+  async function removeFromPlaylists(id: string): Promise<void> {
+    playlists = await deletePlaylist(id);
+  }
+
   async function refreshLibrary(): Promise<void> {
-    library = await listLibrary();
-  }
-
-  /**
-   * Rest of the pipeline once the track is (down)loaded: decoding, full
-   * offline analysis, lyrics, then playback.
-   */
-  async function prepareTrack(meta: TrackMeta): Promise<void> {
-    currentMeta = meta;
-    title = meta.title;
-    phase = 'decoding';
-    status = 'decoding audio';
-    audioCtx = createAudioContext();
-    const bytes = await readTrack(meta.id);
-    const buffer = await decodeBytes(bytes);
-
-    // Full analysis of the track (offline).
-    phase = 'analyzing';
-    status = 'listening through the whole track';
-    const pcm = await resampleToMono(buffer, CONFIG.analysis.targetSampleRate);
-    const analysis: TrackAnalysis = await analyzeTrack(
-      pcm,
-      CONFIG.analysis.targetSampleRate,
-      CONFIG.analysis,
-      (p) => (progress = p)
-    );
-
-    await fetchLyricsFor(buffer, analysis);
-  }
-
-  /** Audio decoding with an error message that keeps its meaning. */
-  async function decodeBytes(bytes: ArrayBuffer): Promise<AudioBuffer> {
-    audioCtx ??= createAudioContext();
-    // Exact copy: the buffer arrives by IPC transfer and must be an
-    // ArrayBuffer exactly the size of the file for decodeAudioData.
-    const exact = bytes.slice(0);
-    try {
-      return await audioCtx.decodeAudioData(exact);
-    } catch {
-      throw new Error('the downloaded audio could not be decoded — update the app and retry');
-    }
-  }
-
-  /**
-   * LRCLIB lyrics: synchronized lines plus, when LRCLIB provides it, the
-   * word-by-word timing (word-sync, instant — no more local transcription).
-   */
-  async function fetchLyricsFor(buffer: AudioBuffer, analysis: TrackAnalysis): Promise<void> {
-    phase = 'lyrics';
-    status = 'fetching lyrics';
-    progress = null;
-    const lyricsResult = await fetchLyrics(
-      {
-        title,
-        duration: buffer.duration,
-        artist: currentMeta?.artist,
-        album: currentMeta?.album,
-        uploader: currentMeta?.uploader
-      },
-      CONFIG.lyrics
-    );
-    pendingBuffer = buffer;
-    pendingAnalysis = analysis;
-    lyricsDebug = lyricsResult.debug ?? null;
-
-    if (lyricsResult.found && lyricsResult.lyrics) {
-      beginPlayback(lyricsResult.lyrics);
-    } else {
-      // No lyrics: we block and ask (product choice). The debug panel opens
-      // by itself here: this is exactly the moment it is useful.
-      errorMsg = lyricsResult.reason ?? 'no lyrics found for this track';
-      phase = 'missing';
-      debugVisible = true;
-      startDemo();
-    }
-  }
-
-  /** Resample + mix any AudioBuffer to mono PCM at the analysis sample rate. */
-  async function resampleToMono(buffer: AudioBuffer, targetSr: number): Promise<Float32Array> {
-    if (buffer.sampleRate === targetSr && buffer.numberOfChannels === 1) {
-      return buffer.getChannelData(0);
-    }
-    const length = Math.max(1, Math.ceil(buffer.duration * targetSr));
-    const offline = new OfflineAudioContext(1, length, targetSr);
-    const src = offline.createBufferSource();
-    src.buffer = buffer;
-    src.connect(offline.destination);
-    src.start();
-    const rendered = await offline.startRendering();
-    return rendered.getChannelData(0);
+    [library, playlists] = await Promise.all([listLibrary(), listPlaylists()]);
   }
 
   // ── transport ─────────────────────────────────────────────────────────────
 
   function togglePlay(): void {
-    if (!player || ending) {return;} // during the end fade, we do not restart
-    if (player.playing) {player.pause();}
-    else {player.play();}
+    if (!player || ending) {
+      return;
+    } // during the end fade, we do not restart
+    if (player.playing) {
+      player.pause();
+    } else {
+      player.play();
+    }
     playing = player.playing;
     pokeUI();
   }
 
   function seek(fraction: number): void {
-    if (!engine || !player || ending) {return;}
+    if (!engine || !player || ending) {
+      return;
+    }
     engine.seek(fraction * player.duration);
     position = player.currentTime;
     pokeUI();
@@ -332,32 +545,55 @@
     startDemo();
   }
 
+  /** Skips to the next track of the queue (or home after the last one). */
+  function skip(): void {
+    if (ending || !player) {
+      return;
+    }
+    if (advanceQueue()) {
+      void switchToCurrent();
+      return;
+    }
+    finishQueue();
+  }
+
   /**
-   * End of track: we do not cut abruptly. The black rises over the images, then
-   * the home screen (and its animated backdrop) comes back, ready for the next
-   * link. The timer is cancelled by teardown() if the user changes track first.
+   * End of the track list: we do not cut abruptly. The black rises over the
+   * images, then the home screen comes back, ready for the next link. The timer
+   * is cancelled by teardown() if the user changes track first.
    */
-  function endOfTrack(): void {
-    if (ending) {return;}
+  function finishQueue(): void {
     ending = true;
-    if (endTimer) {clearTimeout(endTimer);}
+    if (endTimer) {
+      clearTimeout(endTimer);
+    }
     endTimer = setTimeout(
       () => {
         endTimer = null;
-        if (posTimer) {clearInterval(posTimer);}
-        posTimer = null;
         newTrack();
       },
       Math.max(200, CONFIG.playback.endFadeSeconds * 1000)
     );
   }
 
-  /** "No lyrics" screen → play the prepared track without them. */
-  function playAnyway(): void {
-    beginPlayback(null);
+  /** Called by the player when a track ends and is not looped. */
+  function endOfTrack(): void {
+    if (ending) {
+      return;
+    }
+    if (advanceQueue()) {
+      void switchToCurrent();
+      return;
+    }
+    finishQueue();
   }
 
-  /** "No lyrics" screen → drop the prepared track, back to the input. */
+  /** "No lyrics" screen → play the prepared track without them. */
+  function playAnyway(): void {
+    beginPlayback();
+  }
+
+  /** "No lyrics" / playlist screen → drop what was prepared, back to the input. */
   function changeTrack(): void {
     newTrack();
   }
@@ -365,33 +601,23 @@
   /** Loudness envelope at time t — used to size the text. */
   function energyAt(t: number): number {
     const analysis = currentAnalysis;
-    if (!analysis) {return 0.5;}
-    return sampleCurve(analysis.loudness, analysis.hopTime, t);
-  }
-
-  /**
-   * Lyrics staging. A track with exotic timings must never prevent playback:
-   * on failure we fall back to a regular karaoke.
-   */
-  function motionFor(lyrics: Lyrics | null, analysis: TrackAnalysis): LineMotion[] {
-    if (!lyrics) {return [];}
-    try {
-      return buildMotion(lyrics, analysis, CONFIG.lyrics.motion);
-    } catch {
-      return [];
+    if (!analysis) {
+      return 0.5;
     }
+    return sampleCurve(analysis.loudness, analysis.hopTime, t);
   }
 
   /** Bass envelope (0..1): this is what makes the words "drop". */
   function bassAt(t: number): number {
     const analysis = currentAnalysis;
-    if (!analysis) {return 0.5;}
+    if (!analysis) {
+      return 0.5;
+    }
     return sampleCurve(analysis.low, analysis.hopTime, t);
   }
 
-  // ── video export ───────────────────────────────────────────────────────────
+  // ── messages ──────────────────────────────────────────────────────────────
 
-  /** Shows a short message at the bottom (where the transport lives). */
   /**
    * The text of a failure, whatever shape it arrives in.
    *
@@ -400,22 +626,35 @@
    * ("could not start FFmpeg", an FFmpeg stderr tail…) into "the export
    * failed". One line, visibly shortened, is better than a mystery.
    */
-  function failureText(err: unknown): string {
-    const raw =
-      err instanceof Error ? err.message : typeof err === 'string' ? err : 'the export failed';
+  function describeError(err: unknown): string {
+    const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : 'the export failed';
     const oneLine = raw.replace(/\s+/g, ' ').trim();
-    if (oneLine === '') {return 'the export failed';}
+    if (oneLine === '') {
+      return 'something went wrong';
+    }
     return oneLine.length > 220 ? `${oneLine.slice(0, 220)}…` : oneLine;
+  }
+
+  /** Ends the session on the error screen (keeps the festive backdrop). */
+  function fail(err: unknown): void {
+    teardown();
+    errorMsg = describeError(err);
+    phase = 'error';
+    startDemo();
   }
 
   function notify(message: string): void {
     exportToast = message;
-    if (toastTimer) {clearTimeout(toastTimer);}
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+    }
     toastTimer = setTimeout(() => {
       exportToast = '';
       toastTimer = null;
     }, 6000);
   }
+
+  // ── video export ──────────────────────────────────────────────────────────
 
   /**
    * The download button: renders the current karaoke into a video. The
@@ -429,7 +668,9 @@
     }
     const analysis = currentAnalysis;
     const meta = currentMeta;
-    if (!analysis || !meta) {return;}
+    if (!analysis || !meta) {
+      return;
+    }
     if (!isDesktop()) {
       notify('video export is only available in the app');
       return;
@@ -462,8 +703,11 @@
       })
       .catch((err: unknown) => {
         // A cancel is a choice, not a failure: no red message for it.
-        if (err instanceof ExportCancelled) {notify('export cancelled');}
-        else {notify(failureText(err));}
+        if (err instanceof ExportCancelled) {
+          notify('export cancelled');
+        } else {
+          notify(describeError(err));
+        }
       })
       .finally(() => {
         exportRun = null;
@@ -477,7 +721,9 @@
 
   function pokeUI(): void {
     uiVisible = true;
-    if (uiTimer) {clearTimeout(uiTimer);}
+    if (uiTimer) {
+      clearTimeout(uiTimer);
+    }
     uiTimer = setTimeout(() => {
       uiVisible = false;
     }, 3000);
@@ -492,7 +738,9 @@
     // Local library: it fills the home screen (instant re-listening).
     void refreshLibrary();
     const onPointerMove = (): void => {
-      if (phase === 'playing') {pokeUI();}
+      if (phase === 'playing') {
+        pokeUI();
+      }
     };
     const onKey = (e: KeyboardEvent): void => {
       // App shortcuts: the app no longer has a native menu bar, everything is
@@ -501,7 +749,9 @@
       if (mod && (e.key === 'n' || e.key === 'N')) {
         e.preventDefault();
         // Ctrl+N = back to the link, whatever the blocking screen.
-        if (phase === 'playing' || phase === 'missing' || phase === 'error') {newTrack();}
+        if (phase === 'playing' || phase === 'missing' || phase === 'playlist' || phase === 'error') {
+          newTrack();
+        }
         return;
       }
       if (mod && (e.key === 'q' || e.key === 'Q')) {
@@ -527,11 +777,17 @@
       }
       if (e.key === 'Escape') {
         // Escape = immediate stop and back to the home screen (to change track).
-        // Valid during playback, on the "no lyrics" screen and on error.
-        if (phase === 'playing' || phase === 'missing' || phase === 'error') {
+        // Valid during playback, on the "no lyrics" and playlist screens.
+        if (phase === 'playing' || phase === 'missing' || phase === 'playlist' || phase === 'error') {
           e.preventDefault();
           newTrack();
         }
+        return;
+      }
+      if (phase === 'playing' && !ending && (e.key === 's' || e.key === 'S') && queue.length > 0) {
+        // Skip: invisible until you need it, one key during the party.
+        e.preventDefault();
+        skip();
         return;
       }
       if (phase === 'playing' && !ending && e.code === 'Space') {
@@ -557,20 +813,33 @@
       ? 'error'
       : phase === 'missing'
         ? 'missing'
-        : phase === 'downloading' || phase === 'decoding' || phase === 'analyzing' || phase === 'lyrics'
-          ? 'loading'
-          : 'input'}
+        : phase === 'playlist'
+          ? 'playlist'
+          : phase === 'downloading' ||
+              phase === 'decoding' ||
+              phase === 'analyzing' ||
+              phase === 'lyrics'
+            ? 'loading'
+            : 'input'}
     {status}
     {progress}
     {speed}
     {library}
+    {playlists}
+    playlist={playlistInfo}
     error={errorMsg}
     onSubmit={submit}
+    onStartQueue={startQueue}
     onPlayTrack={(id: string) => void playFromLibrary(id)}
     onDeleteTrack={(id: string) => void removeFromLibrary(id)}
+    onPlayPlaylist={(id: string) => { playFromSavedPlaylist(id); }}
+    onDeletePlaylist={(id: string) => void removeFromPlaylists(id)}
     onRetry={() => {
-      if (phase === 'missing') {changeTrack();}
-      else {phase = 'input';}
+      if (phase === 'missing' || phase === 'playlist') {
+        changeTrack();
+      } else {
+        phase = 'input';
+      }
     }}
     onPlayAnyway={playAnyway}
   />
@@ -593,16 +862,19 @@
     {duration}
     {exportProgress}
     {exportEta}
+    canSkip={queue.length > 0}
+    nextTitle={nextEntry?.title ?? ''}
     onTogglePlay={togglePlay}
     onSeek={seek}
+    onSkip={skip}
     onExport={toggleExport}
     onNewTrack={newTrack}
   />
 {/if}
 
 <!-- Update: discreet, on the home screen only. -->
-<UpdateNotice visible={phase === 'input' || phase === 'missing' || phase === 'error'} />
-<!-- Export result / failure message, shown wherever the user is. -->
+<UpdateNotice visible={phase === 'input' || phase === 'missing' || phase === 'playlist' || phase === 'error'} />
+<!-- Export result / failure / skip message, shown wherever the user is. -->
 {#if exportToast !== ''}
   <div class="toast" role="status">{exportToast}</div>
 {/if}

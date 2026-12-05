@@ -6,12 +6,14 @@
 //! One module per concern:
 //!   * [`platform`] — which official binary this OS and architecture needs;
 //!   * `install`    — download, SHA256 check, atomic replace;
-//!   * `source`     — YouTube link to video id (pure, unit-tested);
-//!   * `download`   — the yt-dlp invocation, progress parsing, error wording.
+//!   * `source`     — YouTube link to a video id or a playlist id (pure, tested);
+//!   * `download`   — the yt-dlp invocation, progress parsing, error wording;
+//!   * `playlist`   — one flat listing of a playlist, no audio downloaded.
 
 mod download;
 mod install;
 mod platform;
+mod playlist;
 mod source;
 
 use std::path::{Path, PathBuf};
@@ -22,7 +24,9 @@ use serde::Serialize;
 use crate::paths;
 
 pub use download::download_track;
-pub use source::parse_video_id;
+pub use playlist::{fetch as fetch_playlist, Playlist, PlaylistEntry};
+pub(crate) use source::is_video_id;
+pub use source::{parse_link, parse_video_id, LinkInfo};
 
 /// Which fetch a progress event belongs to.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -89,6 +93,55 @@ pub fn find() -> Option<PathBuf> {
     platform::is_executable(&managed).then_some(managed)
 }
 
+/// A yt-dlp command with the switches every call needs.
+///
+/// Kept in one place so the download and the playlist listing can never
+/// disagree about cookies or about the environment the binary runs in.
+pub(crate) fn command(bin: &Path) -> Command {
+    let mut cmd = Command::new(bin);
+    // Optional cookies (VOKALI_COOKIES=path/to/cookies.txt), only when YouTube
+    // insists on a sign-in for this network.
+    if let Ok(cookies) = std::env::var("VOKALI_COOKIES") {
+        let cookies = cookies.trim();
+        if !cookies.is_empty() {
+            cmd.arg("--cookies").arg(cookies);
+        }
+    }
+    // Windows: no black console window in front of the app during a download.
+    crate::proc::hide_console(&mut cmd);
+    // Self-contained binary, but it must not see the bundle's loader path.
+    crate::proc::system_loader_env(&mut cmd);
+    cmd
+}
+
+/// Turn a raw yt-dlp failure into one calm sentence for the UI.
+///
+/// The full stderr is unusable on a TV: it is multi-line, partly in yt-dlp's
+/// own vocabulary, and often repeats YouTube's boilerplate. Each known cause
+/// gets a sentence the viewer can act on; anything else keeps a short excerpt
+/// so a new failure mode stays diagnosable.
+pub(crate) fn prettify_error(message: &str) -> String {
+    let lower = message.to_lowercase();
+    let has = |needle: &str| lower.contains(needle);
+    if has("age-restricted") || has("age restricted") || has("confirm your age") {
+        return "this video is age-restricted — try another link".to_string();
+    }
+    if has("sign in to confirm") || has("not a bot") {
+        return "youtube is asking for a sign-in (anti-bot check) — retry in a moment, or export cookies from a logged-in session".to_string();
+    }
+    if has("private") || has("unavailable") || has("removed") {
+        return "this video is private or unavailable — try another link".to_string();
+    }
+    if has("no video formats") || has("requested format is not available") {
+        return "no audio stream available for this video — try another link".to_string();
+    }
+    if has("live event will begin") || has("is live") {
+        return "live streams cannot be analyzed — use a finished video".to_string();
+    }
+    let snippet: String = message.trim().chars().take(140).collect();
+    format!("the download failed — {snippet}")
+}
+
 /// `yt-dlp --version`, or "unknown" when the binary cannot answer.
 pub(crate) fn version_of(bin: &Path) -> String {
     let mut probe = Command::new(bin);
@@ -126,4 +179,18 @@ pub fn ensure(progress: Progress<'_>) -> Result<PathBuf, String> {
     progress(DownloadProgress::binary(None));
     install::install(progress)?;
     Ok(paths::managed_ytdlp())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prettifies_errors() {
+        assert_eq!(
+            prettify_error("ERROR: This video is age-restricted"),
+            "this video is age-restricted — try another link"
+        );
+        assert!(prettify_error("boom").starts_with("the download failed — boom"));
+    }
 }

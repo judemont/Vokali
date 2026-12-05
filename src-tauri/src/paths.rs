@@ -61,6 +61,11 @@ pub fn tracks_dir() -> PathBuf {
     data_dir().join("tracks")
 }
 
+/// Saved playlists (one JSON per list, cf. playlists.rs).
+pub fn playlists_dir() -> PathBuf {
+    data_dir().join("playlists")
+}
+
 pub fn bin_dir() -> PathBuf {
     data_dir().join("bin")
 }

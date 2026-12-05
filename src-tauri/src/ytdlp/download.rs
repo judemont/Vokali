@@ -4,10 +4,10 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{ensure, parse_video_id, DownloadProgress, Progress};
+use super::{command, ensure, parse_video_id, prettify_error, DownloadProgress, Progress};
 use crate::library::{self, TrackMeta};
 use crate::paths;
 
@@ -16,34 +16,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// Turn a raw yt-dlp failure into one calm sentence for the UI.
-///
-/// The full stderr is unusable on a TV: it is multi-line, partly in yt-dlp's
-/// own vocabulary, and often repeats YouTube's boilerplate. Each known cause
-/// gets a sentence the viewer can act on; anything else keeps a short excerpt
-/// so a new failure mode stays diagnosable.
-fn prettify_error(message: &str) -> String {
-    let lower = message.to_lowercase();
-    let has = |needle: &str| lower.contains(needle);
-    if has("age-restricted") || has("age restricted") || has("confirm your age") {
-        return "this video is age-restricted — try another link".to_string();
-    }
-    if has("sign in to confirm") || has("not a bot") {
-        return "youtube is asking for a sign-in (anti-bot check) — retry in a moment, or export cookies from a logged-in session".to_string();
-    }
-    if has("private") || has("unavailable") || has("removed") {
-        return "this video is private or unavailable — try another link".to_string();
-    }
-    if has("no video formats") || has("requested format is not available") {
-        return "no audio stream available for this video — try another link".to_string();
-    }
-    if has("live event will begin") || has("is live") {
-        return "live streams cannot be analyzed — use a finished video".to_string();
-    }
-    let snippet: String = message.trim().chars().take(140).collect();
-    format!("the download failed — {snippet}")
 }
 
 /// Progress line: `[download]  12.3% of 3.42MiB at 1.2MiB/s ETA 00:02`.
@@ -125,26 +97,16 @@ fn run(
     canonical_url: &str,
     progress: Progress<'_>,
 ) -> Result<TrackMeta, String> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = command(bin);
     cmd.arg("-f")
         .arg("bestaudio[ext=m4a]/bestaudio")
         .arg("--no-playlist")
         .arg("--no-warnings")
         .arg("--newline")
-        .arg("--print-json");
-    // Optional cookies (VOKALI_COOKIES=path/to/cookies.txt), only when YouTube
-    // insists on a sign-in for this network.
-    if let Ok(cookies) = std::env::var("VOKALI_COOKIES") {
-        let cookies = cookies.trim();
-        if !cookies.is_empty() {
-            cmd.arg("--cookies").arg(cookies);
-        }
-    }
-    cmd.arg("-o").arg(out_template).arg(canonical_url);
-    // Windows: no black console window in front of the app during a download.
-    crate::proc::hide_console(&mut cmd);
-    // Self-contained binary, but it must not see the bundle's loader path.
-    crate::proc::system_loader_env(&mut cmd);
+        .arg("--print-json")
+        .arg("-o")
+        .arg(out_template)
+        .arg(canonical_url);
 
     let mut child = cmd
         .stdin(Stdio::null())
@@ -284,15 +246,6 @@ mod tests {
         assert!((percent - 0.123).abs() < 1e-9);
         assert_eq!(speed.as_deref(), Some("1.2MiB/s"));
         assert!(parse_progress_line("[youtube] Extracting URL").is_none());
-    }
-
-    #[test]
-    fn prettifies_errors() {
-        assert_eq!(
-            prettify_error("ERROR: This video is age-restricted"),
-            "this video is age-restricted — try another link"
-        );
-        assert!(prettify_error("boom").starts_with("the download failed — boom"));
     }
 
     #[test]

@@ -46,7 +46,11 @@
 
   const { lines, motion, config: cfg, getTime, getEnergy, getBass }: Props = $props();
 
-  /** The shared karaoke state (also drives the video exporter), built lazily. */
+  /**
+   * The shared karaoke state (also drives the video exporter). Rebuilt on every
+   * track change: a queue hands the next track to the same mounted component,
+   * and a view built once would keep showing the previous lyrics.
+   */
   let view: LyricsView | undefined;
 
   let mode = $state<LyricMode>('flow');
@@ -122,10 +126,12 @@
    * rAF loop and, as a fallback, by an interval (throttled tab, sleep).
    */
   function update(): void {
+    if (!view) {
+      return; // first frame after mount: the effect below has not run yet
+    }
     // syncOffset < 0 = the lyrics arrive ahead of the music.
     const raw = getTime() - cfg.syncOffset;
     const t = Number.isFinite(raw) ? raw : 0;
-    view ??= new LyricsView(lines, motion, cfg, (at) => getEnergy(at), (at) => getBass(at));
     const f = view.at(t);
     if (f.lineIndex !== domLine) {
       domLine = f.lineIndex;
@@ -214,6 +220,22 @@
     };
     window.addEventListener('resize', onResize);
     return () => { window.removeEventListener('resize', onResize); };
+  });
+
+  // Track change (queue): rebuild the view and forget everything the DOM
+  // shows, or the overlay would keep the previous track's lyrics and its line
+  // counters (the component is not remounted between two prefetched tracks).
+  $effect(() => {
+    void lines;
+    void motion;
+    view = new LyricsView(lines, motion, cfg, (at) => getEnergy(at), (at) => getBass(at));
+    domLine = -2;
+    domVersion = -1;
+    resetWordCache();
+    // Blank until the next update(): no frame of stale text.
+    words = [];
+    slots = [];
+    subText = '';
   });
 
   $effect(() => {
