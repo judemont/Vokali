@@ -18,7 +18,7 @@ Paste a YouTube link. Vokali pulls the audio, listens through the whole track on
 ## What it does
 
 - **The lyrics, huge, word by word.** Everyone in the room can read them and sings along. When a word lands hard, the screen flashes with it.
-- **A playlist, not just a song.** Paste a playlist link and Vokali asks one question: keep the order, or shuffle? Then it runs the whole set, and the next track is already loaded before the current one ends — the music never stops between two songs.
+- **A playlist, not just a song.** Paste a playlist link, it runs the whole set, and the next track is already loaded before the current one ends, the music never stops between two songs.
 - **Visuals that answer the music.** Beats, colors, pulses: the picture moves with the song, and when the chorus comes in, the screen rises with it.
 - **It has already heard the whole track.** Before the first frame, Vokali has listened through the entire song once. Nothing reacts late, every hit is already planned.
 - **Take the night home.** One button in the player renders the karaoke into a video, picture and sound, ready to share before the party is even over.
