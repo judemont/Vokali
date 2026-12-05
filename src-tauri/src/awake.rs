@@ -33,6 +33,7 @@ pub fn set(active: bool) {
 }
 
 fn detached(command: &mut Command) -> Option<Child> {
+    crate::proc::system_loader_env(command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

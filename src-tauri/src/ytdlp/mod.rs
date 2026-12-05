@@ -91,7 +91,10 @@ pub fn find() -> Option<PathBuf> {
 
 /// `yt-dlp --version`, or "unknown" when the binary cannot answer.
 pub(crate) fn version_of(bin: &Path) -> String {
-    match Command::new(bin).arg("--version").output() {
+    let mut probe = Command::new(bin);
+    probe.arg("--version");
+    crate::proc::system_loader_env(&mut probe);
+    match probe.output() {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => "unknown".to_string(),
     }

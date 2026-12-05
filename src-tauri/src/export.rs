@@ -276,6 +276,8 @@ fn spawn_session(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     crate::proc::hide_console(&mut command);
+    // System FFmpeg must not load the bundle's libraries (AppImage case).
+    crate::proc::system_loader_env(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start FFmpeg ({e})"))?;
@@ -532,13 +534,17 @@ mod tests {
         std::fs::create_dir_all(dir).expect("fixture dir");
         let ffmpeg = resolve_ffmpeg().expect("ffmpeg");
         let run = |args: &[&str]| {
-            let status = Command::new(&ffmpeg)
+            let mut command = Command::new(&ffmpeg);
+            command
                 .args(args)
                 .current_dir(dir)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .expect("ffmpeg fixture step");
+                .stderr(Stdio::null());
+            // Same rule as the real spawns: the fixture must survive an
+            // LD_LIBRARY_PATH polluted by an AppImage (the test runs under one
+            // on purpose, to prove the app clears it).
+            crate::proc::system_loader_env(&mut command);
+            let status = command.status().expect("ffmpeg fixture step");
             assert!(status.success(), "ffmpeg fixture step failed: {args:?}");
         };
         run(&[

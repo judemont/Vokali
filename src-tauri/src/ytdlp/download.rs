@@ -143,6 +143,8 @@ fn run(
     cmd.arg("-o").arg(out_template).arg(canonical_url);
     // Windows: no black console window in front of the app during a download.
     crate::proc::hide_console(&mut cmd);
+    // Self-contained binary, but it must not see the bundle's loader path.
+    crate::proc::system_loader_env(&mut cmd);
 
     let mut child = cmd
         .stdin(Stdio::null())

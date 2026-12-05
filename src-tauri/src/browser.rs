@@ -39,7 +39,9 @@ fn is_web_link(url: &str) -> bool {
 }
 
 fn try_spawn(program: &str, args: &[&str]) -> Result<(), String> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    crate::proc::system_loader_env(&mut command);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
