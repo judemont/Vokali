@@ -1,6 +1,6 @@
 [package]
 name = "vokali"
-version = "3.2.0"
+version = "3.3.0"
 description = "Vokali — bring your music to life."
 edition = "2021"
 rust-version = "1.77"
