@@ -147,13 +147,28 @@ export class LyricsView {
     }
   }
 
+  /**
+   * Until when a line stays on screen. The raw `end` is the next line's
+   * start, so without this a 20 s instrumental bridge would keep the last
+   * sung line frozen until the next one. With word-sync the line leaves
+   * shortly after its last word; without it, after `maxLineSeconds`.
+   */
+  private visibleEnd(line: LyricLine): number {
+    const wordTimes = line.wordTimes;
+    if (wordTimes && wordTimes.length > 0) {
+      const lastWord = wordTimes[wordTimes.length - 1] ?? line.time;
+      return Math.min(line.end, Math.max(line.time + 1.0, lastWord + this.cfg.lineHoldSeconds));
+    }
+    return Math.min(line.end, line.time + this.cfg.maxLineSeconds);
+  }
+
   /** Index of the line displayed at time t (-1 during an instrumental silence). */
   private findLine(t: number): number {
     if (this.cursor > 0 && t < this.lines[this.cursor - 1].time) {this.cursor = 0;} // backward seek
     while (this.cursor < this.lines.length && this.lines[this.cursor].time <= t) {this.cursor++;}
     const i = this.cursor - 1;
     if (i < 0) {return -1;}
-    return t <= this.lines[i].end ? i : -1;
+    return t <= this.visibleEnd(this.lines[i]) ? i : -1;
   }
 
   /**

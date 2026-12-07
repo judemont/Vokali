@@ -157,6 +157,47 @@ export interface VisualConfig {
     mid: BandCircleConfig;
     high: BandCircleConfig;
   };
+  /**
+   * Extra visual effects, all driven by the same audio curves. Each one is a
+   * number/amplitude (0 = off) or a small block — nothing here needs a new
+   * analysis pass, they all read the bands the renderer already receives.
+   */
+  effects: EffectsConfig;
+}
+
+export interface EffectsConfig {
+  /** Comet tail behind each circle, 0 = round circles. */
+  trail: number;
+  /** Bass-driven warp of the whole frame (UV distortion), 0 = off. */
+  wobble: number;
+  /** Fold the scene into N sectors while the music is energetic enough. */
+  kaleidoscope: { enabled: boolean; folds: number; minEnergy: number };
+  /** Beat-synced zoom of the entire frame around the center. */
+  camera: { strength: number; tau: number };
+  /** Expanding ring of light on every chorus line. */
+  shockwave: { durationSeconds: number; width: number; strength: number };
+  /** Extra background waves whose phase follows the bass, 0 = off. */
+  bassWaves: number;
+  /** Radial particle burst on strong low onsets (the kick). */
+  burst: {
+    /** Only onsets at least that strong burst (0..1). */
+    minStrength: number;
+    /** Outward speed of the particles, in half-screen heights per second. */
+    speed: number;
+    /** Dots per burst (compile-time: change it, then rebuild). */
+    particles: number;
+    lifeSeconds: number;
+    opacity: number;
+  };
+  /** Confetti rain on every chorus line. */
+  confetti: {
+    /** Fall speed, in half-screen heights per second. */
+    fallSpeed: number;
+    /** Dots per chorus line (compile-time: change it, then rebuild). */
+    count: number;
+    lifeSeconds: number;
+    opacity: number;
+  };
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -190,6 +231,17 @@ export interface LyricsMotionConfig {
   syncOffset: number;
   beatStrengthFloor: number;
   snapTolerance: number;
+  /**
+   * How long a line stays on screen after its LAST SUNG WORD when the
+   * word-by-word timing is known (word-sync). This is what makes a long
+   * instrumental break clear the screen instead of freezing the text.
+   */
+  lineHoldSeconds: number;
+  /**
+   * Without word-by-word timing, a line never stays longer than this many
+   * seconds — a verse sung slowly is rare, a 20 s instrumental bridge is not.
+   */
+  maxLineSeconds: number;
   /** 1 = quarter notes, 2 = eighth notes, 4 = sixteenths. */
   subdivision: number;
   minCueGap: number;
@@ -371,9 +423,29 @@ export const CONFIG: Config = {
         spread: 0.85,
         edgeMargin: 0.06
       }
+    },
+    effects: {
+      trail: 0.35,
+      wobble: 0.008,
+      kaleidoscope: { enabled: true, folds: 8, minEnergy: 0.72 },
+      camera: { strength: 0.035, tau: 0.22 },
+      shockwave: { durationSeconds: 1.4, width: 22, strength: 0.42 },
+      bassWaves: 0.35,
+      burst: {
+        minStrength: 0.55,
+        speed: 2.4,
+        particles: 12,
+        lifeSeconds: 1.1,
+        opacity: 0.45
+      },
+      confetti: {
+        fallSpeed: 0.45,
+        count: 26,
+        lifeSeconds: 2.4,
+        opacity: 0.5
+      }
     }
   },
-
   lyrics: {
     chorusMinRepeats: 2,
     chorusMinLength: 12,
@@ -386,6 +458,8 @@ export const CONFIG: Config = {
       syncOffset: 0,
       beatStrengthFloor: 0.18,
       snapTolerance: 0.09,
+      lineHoldSeconds: 1.6,
+      maxLineSeconds: 7,
       subdivision: 2,
       minCueGap: 0.14,
       flow: {

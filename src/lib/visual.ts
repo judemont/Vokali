@@ -45,9 +45,18 @@ const UNIFORM_NAMES = [
   'uSaturation',
   'uDither',
   'uEnergyFloor',
+  'uTrail',
+  'uWobble',
+  'uKaleido',
+  'uZoom',
+  'uShock',
+  'uShockWidth',
+  'uShockAmp',
+  'uBassWaves',
   'uBandParams',
   'uPos',
-  'uCircle'
+  'uCircle',
+  'uAux'
 ] as const;
 
 export class Renderer {
@@ -64,6 +73,7 @@ export class Renderer {
   // Pre-allocated pool state (no allocation in the render loop).
   private readonly pos: Float32Array; // 2 floats per circle
   private readonly circle: Float32Array; // 4 floats per circle
+  private readonly aux: Float32Array; // 2 floats per circle: (kind, seed)
   private readonly bandParams: Float32Array; // 3 vec4, from config
   private next = 0; // ring-buffer write index (oldest circle is recycled)
 
@@ -97,6 +107,7 @@ export class Renderer {
     this.poolSize = Math.max(1, Math.floor(cfg.visual.poolSize));
     this.pos = new Float32Array(this.poolSize * 2);
     this.circle = new Float32Array(this.poolSize * 4);
+    this.aux = new Float32Array(this.poolSize * 2);
     this.bandParams = new Float32Array(12);
     for (let i = 0; i < this.poolSize; i++) {
       // Dead from the start: born far in the past, so their fade is zero.
@@ -131,7 +142,11 @@ export class Renderer {
   /** Compile the program and cache uniform locations. Also used on restoration. */
   private initGL(): void {
     const gl = this.gl;
-    const { vertex, fragment } = buildShaders(this.poolSize);
+    const { vertex, fragment } = buildShaders({
+      poolSize: this.poolSize,
+      burstParticles: this.cfg.visual.effects.burst.particles,
+      confettiParticles: this.cfg.visual.effects.confetti.count
+    });
 
     const vs = this.compileShader(gl.VERTEX_SHADER, vertex);
     const fs = this.compileShader(gl.FRAGMENT_SHADER, fragment);
@@ -249,9 +264,28 @@ export class Renderer {
     gl.uniform1f(u('uDither'), cfgV.dither);
     gl.uniform1f(u('uEnergyFloor'), cfgV.energyFloor);
 
+    // Effects. The kaleidoscope only opens on an energetic enough frame, so
+    // a quiet verse keeps the plain scene and the fold arrives with the chorus.
+    const fx = cfgV.effects;
+    const energy = (state.low + state.mid + state.high) / 3;
+    gl.uniform1f(u('uTrail'), fx.trail);
+    gl.uniform1f(u('uWobble'), fx.wobble);
+    gl.uniform1i(
+      u('uKaleido'),
+      fx.kaleidoscope.enabled && energy >= fx.kaleidoscope.minEnergy
+        ? fx.kaleidoscope.folds
+        : 0
+    );
+    gl.uniform1f(u('uZoom'), 1 + state.camera * fx.camera.strength);
+    gl.uniform1f(u('uShock'), state.shock);
+    gl.uniform1f(u('uShockWidth'), fx.shockwave.width);
+    gl.uniform1f(u('uShockAmp'), fx.shockwave.strength);
+    gl.uniform1f(u('uBassWaves'), fx.bassWaves);
+
     gl.uniform4fv(u('uBandParams'), this.bandParams);
     gl.uniform2fv(u('uPos'), this.pos);
     gl.uniform4fv(u('uCircle'), this.circle);
+    gl.uniform4fv(u('uAux'), this.aux);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -271,15 +305,53 @@ export class Renderer {
   // ─────────────────────────────── private ────────────────────────────────
 
   /**
-   * Spawn (or recycle) a circle from an event.
-   * Position: the event's seed drives a tiny PRNG whose three-sample average
+   * Spawn (or recycle) a pool entry from an event.
+   *
+   * A circle: the event's seed drives a tiny PRNG whose three-sample average
    * approximates a normal distribution around the screen center (natural
    * center bias), scaled by the band's spread and clamped so the whole circle
-   * stays clear of the edges. Deterministic: replays look identical.
+   * stays clear of the edges.
+   *
+   * A burst or some confetti: the pool entry carries the particle layout
+   * itself (kind, seed, life, opacity); the shader expands it into dots, so a
+   * whole burst costs one entry and no CPU per particle.
+   *
+   * Deterministic: replays look identical.
    */
   private spawn(ev: SpawnEvent): void {
-    const c = ev.band === Band.Mid ? this.cfg.visual.circles.mid : this.cfg.visual.circles.high;
+    const fx = this.cfg.visual.effects;
+    const i = this.next;
+    this.next = (this.next + 1) % this.poolSize;
     const e = Math.min(1, Math.max(0, ev.strength));
+    // 0..1 seed for the shader (angles, lanes, hashes).
+    const seed = ((ev.seed >>> 0) % 100003) / 100003;
+
+    const base = i * 4;
+    this.circle[base + 1] = this.t; // birth
+    this.circle[base + 2] = ev.band;
+    this.circle[base + 3] = e;
+
+    if (ev.kind === 'burst') {
+      // uCircle.x holds the outward speed, uAux the particle parameters.
+      this.circle[base] = fx.burst.speed * (0.75 + 0.5 * e);
+      this.aux[i * 4] = 1;
+      this.aux[i * 4 + 1] = seed;
+      this.aux[i * 4 + 2] = fx.burst.lifeSeconds;
+      this.aux[i * 4 + 3] = fx.burst.opacity;
+      return;
+    }
+
+    if (ev.kind === 'confetti') {
+      // uCircle.x holds the fall speed; the dots spread on their own lanes.
+      this.circle[base] = fx.confetti.fallSpeed * (0.85 + 0.3 * seed);
+      this.aux[i * 4] = 2;
+      this.aux[i * 4 + 1] = seed;
+      this.aux[i * 4 + 2] = fx.confetti.lifeSeconds;
+      this.aux[i * 4 + 3] = fx.confetti.opacity;
+      return;
+    }
+
+    const c = ev.band === Band.Mid ? this.cfg.visual.circles.mid : this.cfg.visual.circles.high;
     const radius = c.radiusMin + (c.radiusMax - c.radiusMin) * e;
 
     const margin = c.edgeMargin + radius;
@@ -288,15 +360,13 @@ export class Renderer {
     const rng = mulberry32(ev.seed);
     const gauss = () => (rng() + rng() + rng()) / 3;
 
-    const i = this.next;
-    this.next = (this.next + 1) % this.poolSize;
-
     this.pos[i * 2] = clampRange((gauss() * 2 - 1) * maxX * c.spread, -maxX, maxX);
     this.pos[i * 2 + 1] = clampRange((gauss() * 2 - 1) * maxY * c.spread, -maxY, maxY);
-    this.circle[i * 4] = radius;
-    this.circle[i * 4 + 1] = this.t;
-    this.circle[i * 4 + 2] = ev.band;
-    this.circle[i * 4 + 3] = e;
+    this.circle[base] = radius;
+    this.aux[i * 4] = 0;
+    this.aux[i * 4 + 1] = seed;
+    this.aux[i * 4 + 2] = 0;
+    this.aux[i * 4 + 3] = 0;
   }
 }
 

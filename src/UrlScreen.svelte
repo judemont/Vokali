@@ -123,7 +123,7 @@
         type="url"
         spellcheck="false"
         autocomplete="off"
-        placeholder="paste a YouTube link or playlist"
+        placeholder="paste a YouTube link — track or playlist"
         bind:this={inputEl}
         bind:value={url}
         onkeydown={(e) => {
