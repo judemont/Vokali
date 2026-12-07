@@ -231,6 +231,17 @@ export interface LyricsMotionConfig {
   syncOffset: number;
   beatStrengthFloor: number;
   snapTolerance: number;
+  /**
+   * How long a line stays on screen after its LAST SUNG WORD when the
+   * word-by-word timing is known (word-sync). This is what makes a long
+   * instrumental break clear the screen instead of freezing the text.
+   */
+  lineHoldSeconds: number;
+  /**
+   * Without word-by-word timing, a line never stays longer than this many
+   * seconds — a verse sung slowly is rare, a 20 s instrumental bridge is not.
+   */
+  maxLineSeconds: number;
   /** 1 = quarter notes, 2 = eighth notes, 4 = sixteenths. */
   subdivision: number;
   minCueGap: number;
@@ -447,6 +458,8 @@ export const CONFIG: Config = {
       syncOffset: 0,
       beatStrengthFloor: 0.18,
       snapTolerance: 0.09,
+      lineHoldSeconds: 1.6,
+      maxLineSeconds: 7,
       subdivision: 2,
       minCueGap: 0.14,
       flow: {
