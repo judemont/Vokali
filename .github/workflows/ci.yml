@@ -131,3 +131,94 @@ jobs:
       # Network-dependent tests are `#[ignore]`d: the suite runs offline.
       - name: Unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+  windows:
+    name: "Windows: build, install and launch"
+    # A real Windows machine, on every push to main. The tag build
+    # (release.yml) produces the installer but never runs it: a Windows-only
+    # crash would be found by a user, after the release. Skipped on pull
+    # requests to keep their feedback fast; start it by hand ("Run workflow")
+    # when a change touches Windows code.
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Same reason as the Linux job: `generate_context!()` embeds `../dist`.
+      - name: Build the frontend for the embedder
+        run: npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+
+      # The suite is platform-neutral on purpose; running it here is what
+      # proves that, with Windows paths and separators.
+      - name: Unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      # A released bundle is signed for the updater, and signing without a key
+      # makes the bundler stop. This one never leaves the runner:
+      # `tauri.ci.json` turns the signature off, nothing else changes.
+      - name: Build the installer
+        run: npm run tauri -- build --bundles nsis --config src-tauri/tauri.ci.json
+
+      # `--selftest` runs before any window exists (selftest.rs): it installs
+      # yt-dlp, reads the library, prints JSON and exits 0/1. It exercises the
+      # shipped binary itself — path resolution, process spawning — which is
+      # where a Windows port usually breaks.
+      - name: Self-test of the built binary
+        shell: pwsh
+        run: |
+          $log = 'selftest.json'
+          $test = Start-Process -FilePath 'src-tauri/target/release/vokali.exe' `
+            -ArgumentList '--selftest' -WindowStyle Hidden -Wait -PassThru `
+            -RedirectStandardOutput $log
+          Get-Content $log
+          if ($test.ExitCode -ne 0) { throw "the self-test exited with $($test.ExitCode)" }
+
+      # The installer is the only thing a Windows user downloads: run it the way
+      # they would, then launch what it installed. A window means WebView2 found
+      # the renderer and the frontend started; an early exit means the bundle is
+      # broken, and that is exactly what nobody can check by hand here.
+      - name: Install the bundle, then launch it
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem 'src-tauri/target/release/bundle/nsis' -Filter '*.exe' |
+            Select-Object -First 1
+          if (-not $setup) { throw 'the bundler produced no .exe installer' }
+          Write-Host "installer: $($setup.Name)"
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+
+          # Per-user install by default, all users if the runner is elevated.
+          $exe = @(
+            (Join-Path $env:LOCALAPPDATA 'Vokali/Vokali.exe'),
+            (Join-Path $env:ProgramFiles 'Vokali/Vokali.exe')
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) { throw 'the installer did not place Vokali.exe anywhere expected' }
+          Write-Host "installed: $exe"
+
+          # The installer may have started the app already. Left alone, the
+          # single-instance plugin would make our own launch exit at once and
+          # look like a crash.
+          Get-Process -Name 'vokali' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 5
+
+          $app = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 45
+          $app.Refresh()
+          if ($app.HasExited) { throw "the installed app exited with $($app.ExitCode)" }
+          if ([string]::IsNullOrWhiteSpace($app.MainWindowTitle)) {
+            throw 'the app is running but opened no window: WebView2 did not render'
+          }
+          Write-Host "window: $($app.MainWindowTitle)"
+          Stop-Process -Id $app.Id -Force
