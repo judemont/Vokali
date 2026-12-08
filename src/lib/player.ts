@@ -106,12 +106,16 @@ export class Player {
   }
 
   /**
-   * Anti-freeze guard: some browsers suspend the AudioContext
-   * (system interruption, power saving…) and the audio clock freezes —
-   * the visuals and the lyrics with it. We restart it silently.
+   * Anti-freeze guard: the platform can leave the AudioContext in any
+   * non-running state — 'suspended' (power saving, autoplay policy) or
+   * 'interrupted', which WebKitGTK uses when the output device went away or
+   * is still being switched (Bluetooth profile change, HDMI unplugged). In
+   * both cases the audio clock freezes, and the picture with it. We restart
+   * it silently; a state we cannot name is treated the same way.
    */
   ensureRunning(): void {
-    if (this._playing && this.ctx.state === 'suspended') {
+    const state: string = this.ctx.state;
+    if (this._playing && state !== 'running') {
       void this.ctx.resume().catch(() => undefined);
     }
   }
