@@ -47,6 +47,10 @@ export interface LyricsMatchInfo {
   entryDuration: number | null;
   /** The entry carries a word-by-word timing (lyricsfile YAML). */
   wordSync: boolean;
+  /** Seconds the word timings were moved to land on this montage (0 = as is). */
+  wordShift?: number;
+  /** Entry the word timings came from, when not the one that set the timeline. */
+  wordEntryId?: number;
   /** Last LRC timestamp over the track duration, 0..1. */
   coverage: number;
 }
@@ -161,28 +165,39 @@ export function parseLyricsFile(yaml: string, duration: number): LyricLine[] | n
   interface RawWord { text: string; t: number | null }
   interface RawLine { text: string; start: number | null; end: number | null; words: RawWord[] }
   const raw: RawLine[] = [];
+  // Two shapes are in the wild: line items at column 0 (`- text:` right after
+  // `lines:`) and line items indented by two spaces. Words are always deeper
+  // than their line, so the indentation of the first item tells the two apart.
+  let lineIndent: number | null = null;
   let cur: RawLine | null = null;
-  let inWords = false;
-  let lastWord: RawWord | null = null;
+  let word: RawWord | null = null;
   for (const line of yaml.split('\n')) {
-    let m: RegExpExecArray | null;
-    if ((m = /^- text: (.*)$/.exec(line)) !== null) {
-      cur = { text: yamlScalar(m[1]), start: null, end: null, words: [] };
-      raw.push(cur);
-      inWords = false;
-      lastWord = null;
-    } else if ((m = /^\s+- text: (.*)$/.exec(line)) !== null && cur !== null) {
-      lastWord = { text: yamlScalar(m[1]), t: null };
-      cur.words.push(lastWord);
-      inWords = true;
-    } else if (/^\s+words:\s*$/.test(line)) {
-      inWords = true;
-      lastWord = null;
-    } else if ((m = /^\s+start_ms: (\d+)/.exec(line)) !== null) {
-      if (inWords && lastWord !== null) {lastWord.t = Number(m[1]) / 1000;}
-      else if (cur !== null) {cur.start = Number(m[1]) / 1000;}
-    } else if ((m = /^\s+end_ms: (\d+)/.exec(line)) !== null && cur !== null && !inWords) {
-      cur.end = Number(m[1]) / 1000;
+    const item = /^(\s*)-\s+text:\s*(.*)$/.exec(line);
+    if (item !== null) {
+      const indent = item[1].length;
+      lineIndent ??= indent;
+      if (indent <= lineIndent) {
+        cur = { text: yamlScalar(item[2]), start: null, end: null, words: [] };
+        raw.push(cur);
+        word = null;
+      } else if (cur !== null) {
+        word = { text: yamlScalar(item[2]), t: null };
+        cur.words.push(word);
+      }
+      continue;
+    }
+    const stamp = /^(\s*)(start_ms|end_ms):\s*(\d+)/.exec(line);
+    if (stamp === null || cur === null) {continue;}
+    const value = Number(stamp[3]) / 1000;
+    // A timestamp written deeper than the line belongs to the word above it;
+    // `words: []` leaves the per-word timing empty, and then they are the
+    // line's own.
+    if (word !== null && lineIndent !== null && stamp[1].length > lineIndent) {
+      if (stamp[2] === 'start_ms') {word.t = value;}
+    } else if (stamp[2] === 'start_ms') {
+      cur.start = value;
+    } else {
+      cur.end = value;
     }
   }
   if (raw.length === 0) {return null;}
@@ -365,8 +380,12 @@ function isLrcTrack(value: unknown): value is LrcTrack {
  * also appears on every line of a line-level sync.)
  */
 function hasWordSync(entry: LrcTrack): boolean {
-  if (typeof entry.hasWordSync === 'boolean') {return entry.hasWordSync;}
-  return typeof entry.lyricsfile === 'string' && entry.lyricsfile.includes('words:');
+  // Three shapes seen in the API: LRCLIB's own flag, a `words:` block, and the
+  // per-word entries without that header (nested `- text:` items, each with
+  // its own start_ms). Any of them can carry the timing parseLyricsFile reads.
+  if (entry.hasWordSync === true) {return true;}
+  if (typeof entry.lyricsfile !== 'string') {return false;}
+  return entry.lyricsfile.includes('words:') || /^\s+- text:/m.test(entry.lyricsfile);
 }
 
 /** Lowercase alphanumerics only: "Imagine Dragons" and "ImagineDragons" match. */
@@ -377,6 +396,15 @@ function normalizeText(value: string): string {
 /** Artist name without its decorations: "Imagine Dragons - Topic" → "imaginedragons". */
 function normalizeArtist(value: string): string {
   return normalizeText(value.replace(/[\s\-–—(]+(?:topic|vevo|official)\)?\s*$/i, ''));
+}
+
+/**
+ * Title without its video decorations: "Song (Official Video)" and "Song" are
+ * the same song, and so are "Song [Explicit]" and "Song". Left in, the parent
+ * bracket drags the similarity score down exactly when the version matters.
+ */
+function baseTitle(value: string): string {
+  return normalizeText(value.replace(/[([]\s*(?:official|video|lyrics?|audio|visuali[sz]er|explicit|hd|4k)[^)\]]*[)\]]/gi, ' '));
 }
 
 /**
@@ -400,19 +428,39 @@ function similarity(a: string, b: string): number {
   return shared / (ta.size + tb.size - shared);
 }
 
+/** Seconds encoded by one `[mm:ss.xx]` match. */
+function tagSeconds(match: RegExpExecArray | RegExpMatchArray): number {
+  // The fraction group is optional: ".5" → 500 ms, ".50" → 500 ms, ".05" →
+  // 50 ms. Slicing the groups keeps a missing one simply empty.
+  const fractionRaw = match.slice(3).join('');
+  return (
+    Number(match[1]) * 60 +
+    Number(match[2]) +
+    (fractionRaw === '' ? 0 : Number(fractionRaw) / Math.pow(10, fractionRaw.length))
+  );
+}
+
 /** Last timestamp of an LRC, in seconds (0 when there is none). */
 function lrcEnd(synced: string): number {
   let last = 0;
-  for (const m of synced.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)) {
-    // Optional fraction group, read by slice: a missing group is just empty.
-    const fractionRaw = m.slice(3).join('');
-    const t =
-      Number(m[1]) * 60 +
-      Number(m[2]) +
-      (fractionRaw === '' ? 0 : Number(fractionRaw) / Math.pow(10, fractionRaw.length));
+  for (const m of synced.matchAll(LRC_TAG)) {
+    const t = tagSeconds(m);
     if (t > last) {last = t;}
   }
   return last;
+}
+
+/** One start per line of an LRC: enough to compare two montages of a song. */
+function lineMarks(synced: string): { time: number; text: string }[] {
+  const marks: { time: number; text: string }[] = [];
+  for (const raw of synced.split(/\r?\n/)) {
+    LRC_TAG.lastIndex = 0;
+    const first = LRC_TAG.exec(raw);
+    if (first === null) {continue;}
+    const text = raw.slice(first.index + first[0].length).trim();
+    if (text !== '') {marks.push({ time: tagSeconds(first), text });}
+  }
+  return marks;
 }
 
 /** What the pick is judged against. */
@@ -425,16 +473,25 @@ interface LyricsWant {
 /**
  * Best entry of a list. An entry only competes when it is plausibly the same
  * song: close enough in duration, same track name, and — when we know the
- * artist — the same artist. Among those, word-sync wins (it is what makes
- * the karaoke quality), then artist/title similarity, then duration.
+ * artist — the same artist.
  *
- * Without this, a search for a bare title ("Believer") returns twenty songs
- * by twenty artists, and the closest duration with word-sync wins — which
- * is how a cover ended up as the lyrics of the real track.
+ * Without this, a search for a bare title ("Believer") returns twenty songs by
+ * twenty artists, and the closest duration wins — which is how a cover ended up
+ * as the lyrics of the real track.
+ *
+ * Duration is the master signal, and it is worth more than the other bonuses
+ * put together: LRCLIB carries the same song timed on several edits (the single
+ * and the official video differ by an intro of a few dozen seconds), and a
+ * lyrics file that starts 20 s too early ruins the whole track. Coverage breaks
+ * the tie between two entries of the same length: the one timed on this edit
+ * uses the whole track, while a montage mismatch leaks that intro at one end.
+ * Word-sync comes after, because per-word highlighting on a misaligned file is
+ * worse than plain lines on a correct one.
  */
 function pickBest(list: LrcTrack[], duration: number, want: LyricsWant): LrcTrack | null {
   const wantArtist = normalizeArtist(want.artist);
-  const wantAlbum = normalizeText(want.album);
+  const wantAlbum = baseTitle(want.album);
+  const wantTrack = baseTitle(want.track);
   let best: LrcTrack | null = null;
   let bestScore = -Infinity;
   for (const entry of list) {
@@ -442,17 +499,17 @@ function pickBest(list: LrcTrack[], duration: number, want: LyricsWant): LrcTrac
     if (entry.duration === null) {continue;}
     const delta = Math.abs(entry.duration - duration);
     // A word-synced entry is worth a version gap: the single is often shorter
-    // than the official video (extra intro/outro) and its word timings still
-    // line up from 0:00. Line-only entries stay on the strict tolerance.
+    // than the official video (extra intro/outro). Line-only entries stay on
+    // the strict tolerance.
     const tolerance = hasWordSync(entry)
       ? Math.max(DURATION_TOLERANCE_S, duration * 0.25)
       : DURATION_TOLERANCE_S;
     if (delta > tolerance) {continue;}
     // Lyrics that stop at 3 s into a 3-minute track are a joke entry
     // ("*Rickrolling*"), not a synchronization: require real coverage.
-    const coverage = lrcEnd(entry.syncedLyrics) / Math.max(1, duration);
+    const coverage = Math.min(1, lrcEnd(entry.syncedLyrics) / Math.max(1, duration));
     if (coverage < 0.5) {continue;}
-    const titleSim = similarity(entry.trackName, want.track);
+    const titleSim = similarity(baseTitle(entry.trackName), wantTrack);
     if (titleSim < 0.5) {continue;} // a different song
     let artistSim = 1; // artist unknown on our side: no opinion
     if (wantArtist !== '') {
@@ -460,14 +517,14 @@ function pickBest(list: LrcTrack[], duration: number, want: LyricsWant): LrcTrac
       if (artistSim < 0.6) {continue;} // a different artist
     }
     const albumBonus =
-      wantAlbum !== '' && normalizeText(entry.albumName ?? '') === wantAlbum ? 25 : 0;
+      wantAlbum !== '' && baseTitle(entry.albumName ?? '') === wantAlbum ? 25 : 0;
     const score =
-      (hasWordSync(entry) ? 1000 : 0) +
+      (hasWordSync(entry) ? 40 : 0) +
       500 * artistSim +
-      100 * titleSim +
+      120 * titleSim +
       50 * coverage +
       albumBonus -
-      delta;
+      2 * delta;
     if (score > bestScore) {
       best = entry;
       bestScore = score;
@@ -476,8 +533,125 @@ function pickBest(list: LrcTrack[], duration: number, want: LyricsWant): LrcTrac
   return best;
 }
 
-/** Values that mean "absent" — yt-dlp writes "NA" when it has no artist. */
-const PLACEHOLDER = new Set(['', 'na', 'n/a', 'none', 'null', 'unknown', '-']);
+/**
+ * Seconds between two entries that tell the same song on two edits, or null
+ * when they are not telling the same story. LRCLIB's word-by-word files are
+ * often timed on the single while the app holds the official video, whose
+ * intro is tens of seconds longer; knowing the gap lets the word timings be
+ * moved onto the audio actually being played.
+ *
+ * The first sung line anchors the comparison, the last one confirms it: an
+ * intro added at the start moves every line, an extra verse does not.
+ */
+function montageShift(base: LrcTrack, other: LrcTrack): number | null {
+  if (typeof base.syncedLyrics !== 'string' || typeof other.syncedLyrics !== 'string') {return null;}
+  const from = lineMarks(base.syncedLyrics);
+  const to = lineMarks(other.syncedLyrics);
+  if (from.length < 3 || to.length < 3) {return null;}
+  // Two entries rarely cut the text the same way (a karaoke file splits long
+  // lines), so they are paired by their text, in order, skipping whatever only
+  // one of them has: a missing line must not hide a constant offset.
+  const same = (a: { text: string }, b: { text: string }): boolean =>
+    normalizeText(a.text) === normalizeText(b.text);
+  const offsets: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < from.length && j < to.length) {
+    if (same(from[i], to[j])) {
+      offsets.push(from[i].time - to[j].time);
+      i++;
+      j++;
+      continue;
+    }
+    const skipFrom = from.findIndex((mark, k) => k > i && same(mark, to[j]));
+    const skipTo = to.findIndex((mark, k) => k > j && same(mark, from[i]));
+    if (skipTo >= 0 && (skipFrom < 0 || skipTo - j <= skipFrom - i)) {
+      j = skipTo;
+    } else if (skipFrom >= 0) {
+      i = skipFrom;
+    } else {
+      break;
+    }
+  }
+  if (offsets.length < Math.max(8, 0.3 * Math.min(from.length, to.length))) {return null;}
+  offsets.sort((a, b) => a - b);
+  const shift = offsets[Math.floor(offsets.length / 2)];
+  // A montage difference is one constant offset. Lines drifting apart mean the
+  // two files were timed independently, and moving one would only trade one
+  // error for another — word highlighting a second off is worse than none.
+  const spread = offsets[offsets.length - 1] - offsets[0];
+  if (spread > Math.max(6, Math.abs(shift) * 0.25)) {return null;}
+  // Zero is a valid answer: two entries can share the timing of a song while
+  // only one of them carries per-word data.
+  if (Math.abs(shift) > 60) {return null;}
+  return shift;
+}
+
+/**
+ * A word-synced entry of the same song, with the shift that lands its timings
+ * on the audio being played. Used when the best-aligned entry has no per-word
+ * data: karaoke quality without the alignment cost.
+ */
+function wordSibling(
+  candidates: LrcTrack[],
+  found: LrcTrack,
+  duration: number,
+  want: LyricsWant
+): { entry: LrcTrack; shift: number } | null {
+  const wantArtist = normalizeArtist(want.artist);
+  const wantTrack = baseTitle(want.track);
+  const reach = Math.max(60, duration * 0.35); // single vs music video
+  let best: { entry: LrcTrack; shift: number } | null = null;
+  let bestScore = -Infinity;
+  for (const entry of candidates) {
+    if (entry === found || !hasWordSync(entry)) {continue;}
+    if (typeof entry.lyricsfile !== 'string') {continue;}
+    if (entry.duration === null || Math.abs(entry.duration - duration) > reach) {continue;}
+    const titleSim = similarity(baseTitle(entry.trackName), wantTrack);
+    if (titleSim < 0.6) {continue;}
+    if (
+      wantArtist !== '' &&
+      similarity(normalizeArtist(entry.artistName), wantArtist) < 0.6
+    ) {
+      continue;
+    }
+    const shift = montageShift(found, entry);
+    if (shift === null) {continue;}
+    const score = 100 * titleSim - Math.abs(entry.duration - duration) * 0.2;
+    if (score > bestScore) {
+      bestScore = score;
+      best = { entry, shift };
+    }
+  }
+  return best;
+}
+
+/** Lines of one entry: its word-by-word file when it has one, else its LRC. */
+function entryLines(entry: LrcTrack, duration: number, cfg: LyricsConfig): LyricLine[] {
+  if (cfg.wordSync.enabled && typeof entry.lyricsfile === 'string') {
+    const words = parseLyricsFile(entry.lyricsfile, duration);
+    if (words !== null && words.length > 0) {return words;}
+  }
+  return typeof entry.syncedLyrics === 'string' ? parseLrc(entry.syncedLyrics, duration) : [];
+}
+
+/** Moves a parsed timeline onto the track, dropping what falls outside. */
+function shiftLines(lines: LyricLine[], shift: number, duration: number): LyricLine[] {
+  const moved: LyricLine[] = [];
+  for (const line of lines) {
+    const time = line.time + shift;
+    if (time < 0 || time > duration) {continue;}
+    moved.push({
+      ...line,
+      time,
+      end: Math.min(duration, Math.max(time + 0.4, line.end + shift)),
+      wordTimes: line.wordTimes?.map((t) => t + shift)
+    });
+  }
+  return moved;
+}
+
+/** Values that mean "absent" — yt-dlp writes "NA" when it has no artist. */const PLACEHOLDER = new Set(['', 'na', 'n/a', 'none', 'null', 'unknown', '-']);
 
 /** First value that is neither undefined nor a placeholder. */
 function firstNonEmpty(...values: (string | undefined)[]): string {
@@ -590,11 +764,25 @@ export async function fetchLyrics(q: LyricsQuery, cfg: LyricsConfig): Promise<Ly
     coverage: lrcEnd(found.syncedLyrics) / Math.max(1, duration)
   };
 
-  // LRCLIB word-sync when it exists (lyricsfile YAML), otherwise line-by-line LRC.
-  const lines =
-    (cfg.wordSync.enabled && typeof found.lyricsfile === 'string'
-      ? parseLyricsFile(found.lyricsfile, duration)
-      : null) ?? parseLrc(found.syncedLyrics, duration);
+  // The picked entry sets the timeline. When it carries no per-word timings,
+  // borrow those of another entry of the same song and move them onto this
+  // montage: the audio being played wins over the entry's own edit.
+  let lines = entryLines(found, duration, cfg);
+  // The entry that sets the timeline may carry line timings only, while another
+  // entry of the same song is word-by-word: borrow those and move them onto
+  // this montage (the audio being played wins over the entry's own edit).
+  if (cfg.wordSync.enabled && !lines.some((line) => line.wordTimes !== undefined)) {
+    const sibling = wordSibling(candidates, found, duration, { track, artist, album });
+    if (sibling !== null) {
+      const moved = shiftLines(entryLines(sibling.entry, duration, cfg), sibling.shift, duration);
+      if (moved.some((line) => line.wordTimes !== undefined)) {
+        lines = moved;
+        debug.match.wordSync = true;
+        debug.match.wordShift = sibling.shift;
+        debug.match.wordEntryId = sibling.entry.id;
+      }
+    }
+  }
   if (lines.length === 0) {
     return { found: false, reason: 'the lyrics found are not synchronized', debug };
   }

@@ -24,6 +24,8 @@
   const totalLines = $derived(lyrics === null ? 0 : lyrics.lines.length);
 
   const pct = (v: number): string => `${String(Math.round(v * 100))}%`;
+  /** A shift in seconds, with its sign: "+19.5s", "0s". */
+  const shift = (v: number): string => `${v > 0.05 ? '+' : ''}${v.toFixed(1)}s`;
 </script>
 
 {#if visible}
@@ -52,7 +54,8 @@
           <b>
             LRCLIB #{m.entryId ?? '?'} “{m.trackName}” — “{m.artistName}” ({m.entryDuration ?? '?'}s · coverage {pct(
               m.coverage
-            )} · word-sync {m.wordSync ? 'YES' : 'no'})
+            )} · word-sync {m.wordSync ? 'YES' : 'no'}){#if m.wordEntryId !== undefined && m.wordEntryId !== m.entryId}
+              · words borrowed from #{m.wordEntryId} ({shift(m.wordShift ?? 0)}){/if}
           </b>
         </div>
       {/if}
