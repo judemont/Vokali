@@ -50,7 +50,7 @@
     "category": "Music",
     "linux": {
       "appimage": {
-        "bundleMediaFramework": true
+        "bundleMediaFramework": false
       },
       "deb": {
         "recommends": [

@@ -59,8 +59,10 @@ jobs:
         with:
           workspaces: ./src-tauri -> target
 
-      # WebKitGTK + the GStreamer plugins that `bundleMediaFramework` bundles
-      # into the AppImage: without them, the track downloads but does not decode.
+      # WebKitGTK to build and link against. The media framework is NOT bundled
+      # anymore (see scripts/package.mjs): the AppImage uses the GStreamer of the
+      # distribution, like the .deb does. Only the GStreamer *dev* headers are
+      # needed here, for WebKit's own build dependencies.
       - name: System dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -68,18 +70,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            patchelf \
-            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-libav \
-            gstreamer1.0-pulseaudio gstreamer1.0-alsa
-
-      # `bundleMediaFramework` copies as-is every plugin present on the
-      # machine. The Python bridge would bundle a libpython without its standard
-      # library and would kill the audio decoder at startup ("Fatal Python
-      # error: Failed to import encodings module" — see scripts/package.mjs).
-      - name: Exclude the GStreamer Python plugin
-        if: runner.os == 'Linux'
-        run: sudo rm -f /usr/lib/*/gstreamer-1.0/libgstpython*
+            patchelf
 
       - run: npm ci
 
