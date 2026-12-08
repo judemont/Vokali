@@ -1,5 +1,9 @@
 node_modules/
 dist/
+
+# Presentation site: kept local, not part of the repository.
+website/
+
 .DS_Store
 *.local
 

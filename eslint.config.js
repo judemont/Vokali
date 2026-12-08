@@ -22,7 +22,9 @@ export default tseslint.config(
       'dist/**',
       'node_modules/**',
       'src-tauri/target/**',
-      'src-tauri/gen/**'
+      'src-tauri/gen/**',
+      // Presentation site: plain HTML/CSS/JS, not part of the app build.
+      'website/**'
     ]
   },
 
