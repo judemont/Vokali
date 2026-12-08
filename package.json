@@ -10,7 +10,7 @@
     "dev:web": "vite",
     "build": "vite build",
     "package": "node scripts/package.mjs",
-    "tauri": "tauri",
+    "tauri": "node scripts/package.mjs",
     "selftest": "cargo run --manifest-path src-tauri/Cargo.toml -- --selftest",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint . --max-warnings 0",

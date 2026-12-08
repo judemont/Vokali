@@ -160,6 +160,21 @@ case "$(uname -m)" in
   *) die "unsupported architecture: $(uname -m)" ;;
 esac
 
+# The AppImage deliberately carries no WebKit (see scripts/package.mjs): it uses
+# the one the distribution maintains, which is the only build where audio and
+# glyph rendering behave. Say it now, not as a silent app that never opens.
+check_webkit() {
+  ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.1\.so' && return 0
+  for dir in /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu; do
+    [ -e "$dir/libwebkit2gtk-4.1.so.0" ] && return 0
+  done
+  warn "your system is missing WebKit, which Vokali uses instead of bundling its own"
+  say "  Debian/Ubuntu:  sudo apt install libwebkit2gtk-4.1-0"
+  say "  Fedora:         sudo dnf install webkit2gtk4.1"
+  say "  Arch:           sudo pacman -S webkit2gtk-4.1"
+  say "  ${DIM}Vokali installs fine, but will not start until this package is there.${RESET}"
+}
+
 # Home directories, XDG-aware: a user who moved them must not be surprised.
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 
@@ -401,6 +416,7 @@ install_appimage() {
   fi
   [ -n "$icon" ] || ICON_FILE="applications-multimedia"
   desktop_entry "$exec_line"
+  check_webkit
 }
 
 install_deb() {

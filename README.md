@@ -43,10 +43,12 @@ before it touches anything. On Linux you get to pick how it lands:
 
 - **AppImage** — Vokali lives in your home folder and shows up in your
   applications menu, icon and all. No password, and it keeps itself up to date.
-  It uses the WebKit and GStreamer of your distribution (the same ones every
-  other app already uses), so on a minimal install you may need the
-  GStreamer plugins: `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`,
-  `gstreamer1.0-libav` and `gstreamer1.0-pulseaudio` (or their equivalent).
+  It deliberately leaves WebKit and GStreamer to your distribution (that is the
+  combination where audio and text rendering behave), so a minimal system needs
+  `webkit2gtk-4.1` plus the GStreamer plugins `gstreamer1.0-plugins-base`,
+  `gstreamer1.0-plugins-good`, `gstreamer1.0-libav` and
+  `gstreamer1.0-pulseaudio` — or their equivalent. The installer tells you if
+  something is missing.
 - **.deb** — for Debian, Ubuntu, Mint, Pop!_OS and friends: it installs like any
   other app, asks for your password, and stays put until you install the next
   version (same command again).
