@@ -34,7 +34,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { pruneLibraries, pruneSystemStack, systemStackLeftovers } from './lib/appimage.mjs';
+import {
+  pruneLibraries,
+  pruneSystemStack,
+  replaceAppRun,
+  systemStackLeftovers
+} from './lib/appimage.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** `tauri-action` invokes `npm run tauri build …`: the leading verb is ours. */
@@ -140,6 +145,10 @@ const libraries = pruneLibraries(usrDir);
 console.log(
   `AppDir emptied of ${String(stripped)} stack entries and ${String(libraries)} libraries`
 );
+
+// linuxdeploy's launcher redirects GTK and GStreamer into the AppDir we just
+// emptied; without this the system plugins are never found and decoding hangs.
+replaceAppRun(APPDIR);
 
 const remaining = systemStackLeftovers(usrDir);
 if (remaining.length > 0) {

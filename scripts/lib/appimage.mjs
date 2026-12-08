@@ -130,3 +130,43 @@ export function systemStackLeftovers(dir) {
   return found;
 }
 
+/**
+ * Rewrites the AppRun so it launches the application and nothing else.
+ *
+ * linuxdeploy's launcher exports the AppDir first on every search path, and
+ * does the same for GStreamer in its binary launcher:
+ *
+ *   GST_PLUGIN_SYSTEM_PATH_1_0=<AppDir>/usr/lib/gstreamer-1.0:
+ *
+ * Those directories are exactly what the pruning above removes, so the paths
+ * point at nothing — and because the variable is *set*, GStreamer stops using
+ * its compiled-in default and loads no plugin at all: no `decodebin`, no
+ * `appsink`, no `autoaudiosink`, which is a track that never finishes decoding.
+ * GTK and GIO hit the same wall (a missing `im-wayland.so`, a broken pixbuf
+ * cache) because their paths and caches were emptied too.
+ *
+ * Since the AppImage carries no library, the launcher the distribution would
+ * have is the right one: run the binary, touch nothing. The hooks and the
+ * wrapped launcher go away with it.
+ */
+export function replaceAppRun(appDir) {
+  const binary = path.join(appDir, 'usr/bin/vokali');
+  if (!fs.existsSync(binary)) {
+    throw new Error(`no application binary at ${binary}`);
+  }
+  const appRun = path.join(appDir, 'AppRun');
+  const lines = [
+    '#!/bin/sh',
+    "# Replaces linuxdeploy's launcher, which pointed GTK and GStreamer into the",
+    '# AppDir. This AppImage ships the application only: everything else belongs',
+    "# to the distribution, so the user's environment must be left alone.",
+    'here=$(dirname "$(readlink -f "$0")")',
+    'exec "$here/usr/bin/vokali" "$@"',
+    ''
+  ];
+  fs.writeFileSync(appRun, lines.join('\n'));
+  fs.chmodSync(appRun, 0o755);
+  fs.rmSync(path.join(appDir, 'AppRun.wrapped'), { force: true });
+  fs.rmSync(path.join(appDir, 'apprun-hooks'), { recursive: true, force: true });
+}
+
