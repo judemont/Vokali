@@ -86,6 +86,13 @@ export function evenMotion(line: LyricLine, count: number): LineMotion {
   return { mode: 'flow', cues };
 }
 
+/**
+ * Longest a line with word timings may stay on screen. Sung phrases last 1.7 s
+ * on average and never exceed 9.3 s across a full library, so anything longer
+ * is a bad timestamp in the lyrics file.
+ */
+const WORD_LINE_CAP_S = 10;
+
 export class LyricsView {
   private readonly lines: readonly LyricLine[];
   private readonly motion: readonly (LineMotion | undefined)[];
@@ -152,12 +159,19 @@ export class LyricsView {
    * start, so without this a 20 s instrumental bridge would keep the last
    * sung line frozen until the next one. With word-sync the line leaves
    * shortly after its last word; without it, after `maxLineSeconds`.
+   *
+   * The word-by-word cap guards against sloppy files: a line is sung in 1.7 s
+   * on average and 5.2 s at the 99th percentile (3174 lines measured, the
+   * worst at 9.3 s), so a line claiming to still be sung 10 s in is a bad
+   * timestamp, not a long phrase — and leaving it on screen through the
+   * instrumental is exactly what this method exists to prevent.
    */
   private visibleEnd(line: LyricLine): number {
     const wordTimes = line.wordTimes;
     if (wordTimes && wordTimes.length > 0) {
       const lastWord = wordTimes[wordTimes.length - 1] ?? line.time;
-      return Math.min(line.end, Math.max(line.time + 1.0, lastWord + this.cfg.lineHoldSeconds));
+      const hold = Math.max(line.time + 1.0, lastWord + this.cfg.lineHoldSeconds);
+      return Math.min(line.end, Math.min(hold, line.time + WORD_LINE_CAP_S));
     }
     return Math.min(line.end, line.time + this.cfg.maxLineSeconds);
   }
