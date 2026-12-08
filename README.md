@@ -10,9 +10,15 @@ Paste a YouTube link. Vokali pulls the audio, listens through the whole track on
 
 *A TV, a playlist, no DJ, no tired visualizer from 2008 and everyone still singing along.*
 
-<!-- SCREENSHOT: full-screen playback, ideally during a chorus -->
+<!-- DEMO: a clickable still of the video. GitHub strips <video> tags from a
+     README, so the picture links to the file, which GitHub does play. -->
 <p align="center">
-  <img src="docs/screenshots/playback.png" alt="Vokali playing a track" width="840">
+  <a href="assets/demo.mp4">
+    <img src="docs/screenshots/demo.jpg" alt="Watch the four-minute demo" width="840">
+  </a>
+  <br>
+  <a href="assets/demo.mp4">▶ Watch the four-minute demo</a> — one song, start to finish,
+  exported from Vokali itself.
 </p>
 
 ## What it does
@@ -22,6 +28,11 @@ Paste a YouTube link. Vokali pulls the audio, listens through the whole track on
 - **Visuals that answer the music.** Beats, colors, pulses: the picture moves with the song, and when the chorus comes in, the screen rises with it.
 - **It has already heard the whole track.** Before the first frame, Vokali has listened through the entire song once. Nothing reacts late, every hit is already planned.
 - **Take the night home.** One button in the player renders the karaoke into a video, picture and sound, ready to share before the party is even over.
+
+<!-- SCREENSHOT: full-screen playback, ideally during a chorus -->
+<p align="center">
+  <img src="docs/screenshots/playback.png" alt="Vokali playing a track" width="840">
+</p>
 
 <!-- SCREENSHOT: the home screen with a few tracks in the library -->
 <p align="center">
