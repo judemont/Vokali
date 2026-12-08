@@ -375,17 +375,24 @@ function isLrcTrack(value: unknown): value is LrcTrack {
 }
 
 /**
- * Word-by-word timing. The official `hasWordSync` flag first; failing that, a
- * `words:` list in the lyricsfile YAML. (`start_ms:` alone is NOT enough: it
- * also appears on every line of a line-level sync.)
+ * Word-by-word timing, as the player will actually show it.
+ *
+ * Neither the `hasWordSync` flag nor a `words:` look-up can be trusted alone:
+ * LRCLIB ships line-level files whose every line carries an empty `words: []`,
+ * so the key is there and the timings are not. Such an entry used to collect
+ * the word-sync bonus and win the pick over a genuinely word-synced sibling by
+ * a fraction of coverage. The parser that will run decides instead, so this
+ * answer cannot differ from what the screen shows.
  */
 function hasWordSync(entry: LrcTrack): boolean {
-  // Three shapes seen in the API: LRCLIB's own flag, a `words:` block, and the
-  // per-word entries without that header (nested `- text:` items, each with
-  // its own start_ms). Any of them can carry the timing parseLyricsFile reads.
-  if (entry.hasWordSync === true) {return true;}
-  if (typeof entry.lyricsfile !== 'string') {return false;}
-  return entry.lyricsfile.includes('words:') || /^\s+- text:/m.test(entry.lyricsfile);
+  if (typeof entry.lyricsfile !== 'string') {
+    // Nothing to read: the flag is all we have.
+    return entry.hasWordSync === true;
+  }
+  // The duration only shapes the timings, never their presence: any value
+  // answers this question, so the entry's own is used as is.
+  const lines = parseLyricsFile(entry.lyricsfile, entry.duration ?? 0);
+  return lines?.some((line) => line.wordTimes !== undefined) ?? false;
 }
 
 /** Lowercase alphanumerics only: "Imagine Dragons" and "ImagineDragons" match. */
