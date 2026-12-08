@@ -34,6 +34,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { pruneLibraries, pruneSystemStack, systemStackLeftovers } from './lib/appimage.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** `tauri-action` invokes `npm run tauri build …`: the leading verb is ours. */
@@ -47,70 +48,6 @@ const env = { ...process.env };
 const APPIMAGE_DIR = path.join(ROOT, 'src-tauri/target/release/bundle/appimage');
 const APPDIR = path.join(APPIMAGE_DIR, 'Vokali.AppDir');
 const TOOLS = path.join(APPIMAGE_DIR, 'tools');
-
-/**
- * What the distribution must provide at runtime: WebKit's libraries, its
- * injected bundle (the code that runs inside WebKit processes) and the helper
- * processes themselves.
- */
-const PRUNED = [
-  /^libwebkit2gtk-4\.1\.so/,
-  /^libjavascriptcoregtk-4\.1\.so/,
-  /^libWPEWebKit.*\.so/,
-  /^libwebkit2gtkinjectedbundle\.so/,
-  /^WebKit(Web|Network|GPU)Process$/
-];
-
-/** Paths pruned as a whole (WebKit's injected bundle lives in these). */
-const PRUNED_DIRS = [/^webkit2gtk-4\.1$/, /^wpe-webkit.*$/];
-
-/**
- * Removes WebKit from the AppDir. Returns the number of entries dropped.
- * Symlinks are dropped by name too: linuxdeploy makes heavy use of them.
- */
-function pruneWebkit(dir) {
-  if (!fs.existsSync(dir)) {
-    return 0;
-  }
-  let removed = 0;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (PRUNED_DIRS.some((pattern) => pattern.test(entry.name))) {
-        fs.rmSync(full, { recursive: true, force: true });
-        removed += 1;
-        continue;
-      }
-      removed += pruneWebkit(full);
-      continue;
-    }
-    if (PRUNED.some((pattern) => pattern.test(entry.name))) {
-      fs.rmSync(full, { force: true });
-      removed += 1;
-    }
-  }
-  return removed;
-}
-
-/** Every leftover WebKit artifact under the AppDir (empty = success). */
-function webkitLeftovers(dir) {
-  const found = [];
-  const walk = (current) => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (PRUNED.some((pattern) => pattern.test(entry.name))) {
-        found.push(path.relative(APPDIR, full));
-      }
-      if (entry.isDirectory()) {
-        walk(full);
-      }
-    }
-  };
-  if (fs.existsSync(dir)) {
-    walk(dir);
-  }
-  return found;
-}
 
 function mib(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
@@ -194,12 +131,19 @@ if (!fs.existsSync(APPDIR) || !fs.existsSync(TOOLS)) {
 const appImage = path.join(APPIMAGE_DIR, produced[0]);
 const before = fs.statSync(appImage).size;
 
-const removed = pruneWebkit(path.join(APPDIR, 'usr'));
-console.log(`WebKit stripped from the AppDir: ${String(removed)} entries`);
+const usrDir = path.join(APPDIR, 'usr');
+// Two passes: the stacks by name (WebKit, GStreamer, ORC), then every remaining
+// shared library — GLib, GTK, cairo, pango and friends, which would shadow the
+// distribution's newer ones and break the system WebKit the same way.
+const stripped = pruneSystemStack(usrDir);
+const libraries = pruneLibraries(usrDir);
+console.log(
+  `AppDir emptied of ${String(stripped)} stack entries and ${String(libraries)} libraries`
+);
 
-const remaining = webkitLeftovers(path.join(APPDIR, 'usr'));
+const remaining = systemStackLeftovers(usrDir);
 if (remaining.length > 0) {
-  console.error(`WebKit is still in the AppDir (${remaining.join(', ')}): aborting.`);
+  console.error(`The AppDir still carries WebKit/GStreamer (${remaining.join(', ')}): aborting.`);
   process.exit(1);
 }
 
@@ -235,7 +179,7 @@ fs.renameSync(repacked, appImage);
 tauri('signer', 'sign', '--app-version', appVersion, appImage);
 
 const after = fs.statSync(appImage).size;
-console.log(`AppImage: ${mib(before)} → ${mib(after)} (WebKit now comes from the system)`);
+console.log(`AppImage: ${mib(before)} → ${mib(after)} (WebKit, GTK and GStreamer come from the system)`);
 
 /* ── 3. smoke test: does it still start without its own WebKit? ──────────── */
 
@@ -248,7 +192,7 @@ const smoke = spawnSync(appImage, ['--selftest'], {
 if (smoke.status !== 0) {
   console.error(
     `The stripped AppImage failed its self-test (exit ${String(smoke.status ?? smoke.signal)}).\n` +
-      'Is webkit2gtk-4.1 installed on this machine?'
+      'Is webkit2gtk-4.1 (with GTK 3) installed on this machine?'
   );
   process.exit(1);
 }
