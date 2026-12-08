@@ -245,6 +245,10 @@ export class LyricsView {
       this.chorus = false;
       this.slamWord = 0;
       this.wordCursor = 0;
+      // Clearing the screen IS a change of what is displayed: consumers refresh
+      // their copy of `slots` from this counter, so it has to move here too,
+      // or the last line stays painted through the whole instrumental.
+      this.version++;
       return;
     }
     const line = this.lines[i];

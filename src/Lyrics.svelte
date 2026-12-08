@@ -133,7 +133,8 @@
     const raw = getTime() - cfg.syncOffset;
     const t = Number.isFinite(raw) ? raw : 0;
     const f = view.at(t);
-    if (f.lineIndex !== domLine) {
+    const changed = f.lineIndex !== domLine;
+    if (changed) {
       domLine = f.lineIndex;
       mode = f.mode;
       chorus = f.chorus;
@@ -149,7 +150,7 @@
         }, 16);
       }
     }
-    if (f.lineIndex !== domLine || f.version !== domVersion) {
+    if (changed || f.version !== domVersion) {
       domVersion = f.version;
       slots = f.slots;
       subText = f.subText;
