@@ -77,6 +77,38 @@ export interface LyricsFetchResult {
 /** An LRC line: [mm:ss.xx] (several tags possible) then the text. */
 const LRC_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 
+/**
+ * A lyric line without its parenthetical asides.
+ *
+ * LRCLIB writes backing vocals and ad-libs that way — "(Don't let me go)",
+ * "(oh yeah)" — and they are not what the singer in front of the screen
+ * sings. An aside inside a line leaves the words around it; a line that is
+ * nothing but an aside comes out empty, which the view already paints as a
+ * silence (same as the empty markers of long instrumental breaks).
+ *
+ * `keep` answers, token by token, "is this word still sung", so per-word
+ * timings can be filtered with the very indexes they were built from.
+ */
+function stripParenthetical(tokens: string[]): { text: string; keep: boolean[] } {
+  const keep: boolean[] = [];
+  const kept: string[] = [];
+  let depth = 0;
+  for (const token of tokens) {
+    const inside = depth > 0;
+    // A token that opens an aside starts the aside; one glued to text on the
+    // left ("go(love)") keeps what comes before its bracket.
+    const open = token.indexOf('(');
+    const clean = inside ? '' : (open === -1 ? token : token.slice(0, open));
+    keep.push(clean !== '');
+    if (clean !== '') {kept.push(clean);}
+    for (const char of token) {
+      if (char === '(') {depth++;}
+      else if (char === ')') {depth = Math.max(0, depth - 1);}
+    }
+  }
+  return { text: kept.join(' '), keep };
+}
+
 /** Parse an LRC into sorted lines, with computed ends. */
 export function parseLrc(synced: string, duration: number): LyricLine[] {
   const marks: { time: number; text: string }[] = [];
@@ -97,7 +129,8 @@ export function parseLrc(synced: string, duration: number): LyricLine[] {
       lastEnd = LRC_TAG.lastIndex;
     }
     if (times.length === 0) {continue;}
-    const text = raw.slice(lastEnd).trim();
+    const rawText = raw.slice(lastEnd).trim();
+    const { text } = stripParenthetical(rawText.split(/\s+/).filter((word) => word !== ''));
     for (const time of times) {marks.push({ time, text });}
   }
   marks.sort((a, b) => a.time - b.time);
@@ -211,12 +244,15 @@ export function parseLyricsFile(yaml: string, duration: number): LyricLine[] | n
     // Words of this line stay before the next line begins.
     const wordLimit = nextStart ?? duration;
     let end: number = r.end ?? nextStart ?? duration;
-    const line: LyricLine = { time, end: 0, text: r.text, chorus: false };
+    // Parenthetical asides are backing vocals: they leave the line, and the
+    // per-word timings below are filtered with the same indexes.
+    const tokens = r.text.split(/\s+/).filter((w) => w !== '');
+    const { text, keep } = stripParenthetical(tokens);
+    const line: LyricLine = { time, end: 0, text, chorus: false };
 
     // wordTimes: only if enough words have a start_ms.
-    const tokens = r.text.split(/\s+/).filter((w) => w !== '');
     const timed = r.words.filter((w) => w.t !== null);
-    if (tokens.length > 0 && timed.length / tokens.length >= 0.5 && r.words.length > 0) {
+    if (text !== '' && tokens.length > 0 && timed.length / tokens.length >= 0.5 && r.words.length > 0) {
       const n = Math.min(tokens.length, r.words.length);
       const times: number[] = [];
       let lastT = time;
@@ -236,16 +272,22 @@ export function parseLyricsFile(yaml: string, duration: number): LyricLine[] | n
         lastT = v;
         times.push(v);
       }
-      line.wordTimes = times;
+      // Only the words still on screen keep a timing; an empty result must not
+      // leave a `wordTimes` array behind, which would announce word-by-word
+      // highlighting for a line that has none.
+      const sung = times.filter((_, k) => keep[k]);
+      if (sung.length > 0) {
+        line.wordTimes = sung;
 
-      // Some LRCLIB word-sync files carry an end_ms equal to the START of the
-      // last word, which truncates the line to a fraction of a second. When we
-      // have word timings, the line lasts until its last word is sung, and at
-      // most until the next line starts (capped 2 s after the last word).
-      const lastWordStart = times[times.length - 1];
-      end = Math.max(end, lastWordStart + 0.35);
-      if (nextStart !== null && nextStart > time) {
-        end = Math.max(end, Math.min(nextStart, lastWordStart + 2.0));
+        // Some LRCLIB word-sync files carry an end_ms equal to the START of the
+        // last word, which truncates the line to a fraction of a second. When we
+        // have word timings, the line lasts until its last word is sung, and at
+        // most until the next line starts (capped 2 s after the last word).
+        const lastWordStart = sung[sung.length - 1];
+        end = Math.max(end, lastWordStart + 0.35);
+        if (nextStart !== null && nextStart > time) {
+          end = Math.max(end, Math.min(nextStart, lastWordStart + 2.0));
+        }
       }
     }
     line.end = Math.max(end, time + 0.4);
