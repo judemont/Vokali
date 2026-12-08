@@ -116,6 +116,17 @@ function mib(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 }
 
+/**
+ * The Tauri CLI, called through its JavaScript entry point rather than `npx`:
+ * on Windows `npx` is a `.cmd`, which Node refuses to spawn without a shell.
+ * This runs the very same binary on every platform.
+ */
+const TAURI_CLI = path.join(ROOT, 'node_modules/@tauri-apps/cli/tauri.js');
+
+function tauri(...cliArgs) {
+  run(process.execPath, [TAURI_CLI, ...cliArgs]);
+}
+
 /** Runs a command, echoing it; throws with the exit code on failure. */
 function run(command, commandArgs, options = {}) {
   console.log(`$ ${command} ${commandArgs.join(' ')}`);
@@ -155,7 +166,7 @@ if (!env.TAURI_SIGNING_PRIVATE_KEY) {
 
 /* ── 1. the normal Tauri build (frontend, binary, .deb, AppImage) ─────────── */
 
-run('npx', ['tauri', 'build', ...args]);
+tauri('build', ...args);
 
 /* ── 2. the AppImage, rebuilt without WebKit ─────────────────────────────── */
 
@@ -221,7 +232,7 @@ if (repacked === undefined) {
 // Replace Tauri's AppImage, then redo the signature: the updater verifies it.
 fs.rmSync(`${appImage}.sig`, { force: true });
 fs.renameSync(repacked, appImage);
-run('npx', ['tauri', 'signer', 'sign', '--app-version', appVersion, appImage]);
+tauri('signer', 'sign', '--app-version', appVersion, appImage);
 
 const after = fs.statSync(appImage).size;
 console.log(`AppImage: ${mib(before)} → ${mib(after)} (WebKit now comes from the system)`);
